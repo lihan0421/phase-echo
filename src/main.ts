@@ -481,7 +481,7 @@ function renderUI(): void {
           <div class="brand-eyebrow">PRTS // TERMINAL // LV.${save.level} · ◆ ${save.shards}</div>
           <h1 class="brand-title">明日方舟：灰烬回响</h1>
           <div class="brand-sub">ARKNIGHTS · ASHES OF RESONANCE</div>
-          <p class="menu-tagline">以塔露拉为主角的 2.5D 声波共振动作潜行 Roguelike。横跨五大主题战区、15 关战役与爱国者 / 不死的黑蛇双阶段 Boss 战。</p>
+          <p class="menu-tagline">以塔露拉为主角的 Hades × 明日方舟 2.5D 声波共振动作潜行 Roguelike。9 个官方 Spine 模型、5 大浮空生态、15 关战役与爱国者 / 黑蛇双阶段决战，燃尽永夜，迎向黎明。</p>
           <div class="hazard-bar" style="max-width:300px"></div>
           <div class="menu-actions-left">
             <button class="btn primary" id="btn-campaign">▶ 作战行动 · 主线 15 关</button>

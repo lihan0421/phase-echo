@@ -1,7 +1,7 @@
 {
   "name": "明日方舟：灰烬回响",
   "short_name": "灰烬回响",
-  "description": "以塔露拉为主角的明日方舟主题声波共振潜行动作 & 集成战略 Roguelike 小游戏",
+  "description": "以塔露拉为主角的 Hades × 明日方舟 2.5D 声波共振动作潜行 Roguelike（9 官方 Spine 模型 / 5 大生态 15 关 / 双阶段 Boss / 天赋树）",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
