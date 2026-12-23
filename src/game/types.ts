@@ -103,7 +103,16 @@ export type EnemyKind =
   | 'boss_patriot'
   | 'boss_snake';
 
-export type EnemyState = 'idle' | 'patrol' | 'alert' | 'chase' | 'stunned' | 'deafened';
+export type EnemyState =
+  | 'idle'
+  | 'patrol'
+  | 'alert'
+  | 'investigate'
+  | 'search'
+  | 'chase'
+  | 'windup'
+  | 'stunned'
+  | 'deafened';
 
 export interface Enemy {
   id: string;
@@ -111,9 +120,20 @@ export interface Enemy {
   pos: Vec2;
   vel: Vec2;
   facing: number;
+  facingX: 1 | -1;
   radius: number;
   state: EnemyState;
   targetPos: Vec2 | null;
+  lastKnownPos: Vec2 | null;
+  awareness: number;
+  path: Vec2[];
+  pathTimer: number;
+  searchTimer: number;
+  attackWindup: number;
+  stuckTimer: number;
+  lastCheckPos: Vec2;
+  visionRange: number;
+  visionHalfAngle: number;
   illumination: number;
   stunTimer: number;
   deafTimer: number;
@@ -136,6 +156,24 @@ export interface Enemy {
   searchSweepSpeed?: number;
   searchRange?: number;
   title?: string;
+}
+
+export interface MapLight {
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  intensity: number;
+  flicker: number;
+  phase: number;
+}
+
+export interface MapProp {
+  x: number;
+  y: number;
+  kind: 'brazier' | 'crate' | 'barricade' | 'banner' | 'crystal_outcrop' | 'pillar_cap' | 'vent';
+  angle: number;
+  scale: number;
 }
 
 export type ObjectiveType = 'escape' | 'resonance_nodes' | 'survive' | 'boss';

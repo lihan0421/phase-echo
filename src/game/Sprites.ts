@@ -1,5 +1,12 @@
 import { isWallActive } from './geometry';
-import type { BiomeId, Enemy, LevelDef, Phase, Vec2 } from './types';
+import type { BiomeId, Enemy, LevelDef, MapLight, MapProp, Phase, Vec2 } from './types';
+
+export interface LevelSceneCache {
+  floorCanvas: HTMLCanvasElement;
+  margin: number;
+  lights: MapLight[];
+  props: MapProp[];
+}
 
 function seededRng(seedStr: string): () => number {
   let h = 2166136261 >>> 0;
@@ -121,23 +128,162 @@ function drawHazardStripeRect(
   ctx.restore();
 }
 
+export const SCENE_MARGIN = 160;
+
 /**
- * Pre-renders an entire textured architectural floor canvas for a level
- * (cached once per level load for silky 60fps performance on iPhone & Mac).
+ * Builds a rich Hades-caliber × Arknights 2.5D chamber floor cache:
+ * expanded outer chasm framing, elevated cliff parapet, multi-material floor tiles,
+ * biome storytelling decals, imperial boss carpet, plus auto-placed dynamic lights & props.
  */
-export function buildLevelFloorCache(level: LevelDef): HTMLCanvasElement {
+export function buildLevelScene(level: LevelDef): LevelSceneCache {
+  const m = SCENE_MARGIN;
+  const cw = level.width + m * 2;
+  const ch = level.height + m * 2;
   const c = document.createElement('canvas');
-  c.width = level.width;
-  c.height = level.height;
+  c.width = cw;
+  c.height = ch;
   const ctx = c.getContext('2d')!;
   const pal = BIOME_PALETTES[level.biome];
   const rng = seededRng(`${level.id}-${level.biome}`);
+  const lights: MapLight[] = [];
+  const props: MapProp[] = [];
 
-  // Deep surround outside arena perimeter
-  ctx.fillStyle = '#090b10';
-  ctx.fillRect(0, 0, level.width, level.height);
+  // 1) OUTER CHASM / ABYSS BACKDROP (Hades floating chamber framing)
+  const chasmGrad = ctx.createLinearGradient(0, 0, cw, ch);
+  if (level.biome === 'tundra') {
+    chasmGrad.addColorStop(0, '#07111f');
+    chasmGrad.addColorStop(0.5, '#0d1d33');
+    chasmGrad.addColorStop(1, '#060c18');
+  } else if (level.biome === 'chernobog') {
+    chasmGrad.addColorStop(0, '#0e0a0e');
+    chasmGrad.addColorStop(0.5, '#1c1211');
+    chasmGrad.addColorStop(1, '#09070a');
+  } else if (level.biome === 'sarkaz') {
+    chasmGrad.addColorStop(0, '#18080a');
+    chasmGrad.addColorStop(0.5, '#2a0f0e');
+    chasmGrad.addColorStop(1, '#0f0507');
+  } else if (level.biome === 'glacier') {
+    chasmGrad.addColorStop(0, '#04121e');
+    chasmGrad.addColorStop(0.5, '#0a293d');
+    chasmGrad.addColorStop(1, '#030d16');
+  } else {
+    chasmGrad.addColorStop(0, '#090611');
+    chasmGrad.addColorStop(0.5, '#160d24');
+    chasmGrad.addColorStop(1, '#07050c');
+  }
+  ctx.fillStyle = chasmGrad;
+  ctx.fillRect(0, 0, cw, ch);
 
-  // Arena floor tile grid (56x56 Arknights tactical deployment tiles)
+  // Abyss environmental storytelling details outside the elevated platform
+  ctx.save();
+  if (level.biome === 'sarkaz') {
+    // Glowing molten magma rivers threading through the abyss
+    for (let i = 0; i < 6; i++) {
+      const y = 60 + i * (ch / 6) + (rng() - 0.5) * 80;
+      const g = ctx.createLinearGradient(0, y - 34, 0, y + 34);
+      g.addColorStop(0, 'rgba(249, 115, 22, 0)');
+      g.addColorStop(0.5, 'rgba(249, 115, 22, 0.28)');
+      g.addColorStop(1, 'rgba(249, 115, 22, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, y - 34, cw, 68);
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.35)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      for (let x = 0; x <= cw; x += 90) {
+        ctx.lineTo(x, y + Math.sin(x * 0.015 + i * 2) * 18);
+      }
+      ctx.stroke();
+    }
+  } else if (level.biome === 'glacier') {
+    // Shimmering aurora ribbons deep below the ice shelf
+    for (let i = 0; i < 4; i++) {
+      const y = 40 + rng() * ch;
+      const g = ctx.createLinearGradient(0, y, cw, y + 120);
+      g.addColorStop(0, 'rgba(34, 211, 238, 0)');
+      g.addColorStop(0.45, 'rgba(34, 211, 238, 0.16)');
+      g.addColorStop(0.75, 'rgba(167, 139, 250, 0.12)');
+      g.addColorStop(1, 'rgba(34, 211, 238, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, y - 40, cw, 110);
+    }
+  } else if (level.biome === 'chernobog') {
+    // Shattered industrial steel girders jutting from smoke-filled chasm
+    ctx.strokeStyle = 'rgba(63, 52, 58, 0.45)';
+    ctx.lineWidth = 10;
+    for (let i = 0; i < 12; i++) {
+      const x1 = rng() * cw;
+      const y1 = rng() * ch;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 + (rng() - 0.5) * 180, y1 + (rng() - 0.5) * 120);
+      ctx.stroke();
+    }
+    const fire = ctx.createRadialGradient(cw * 0.25, ch * 0.85, 20, cw * 0.25, ch * 0.85, 360);
+    fire.addColorStop(0, 'rgba(245, 158, 11, 0.22)');
+    fire.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = fire;
+    ctx.fillRect(0, 0, cw, ch);
+  } else if (level.biome === 'citadel') {
+    // Grand gothic support buttresses extending into the void
+    ctx.fillStyle = 'rgba(28, 19, 36, 0.8)';
+    for (let x = m + 60; x < m + level.width - 40; x += 150) {
+      ctx.fillRect(x - 18, m + level.height, 36, 120);
+      ctx.fillRect(x - 18, m - 120, 36, 120);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.16)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x - 18, m + level.height, 36, 120);
+    }
+  } else {
+    // Tundra distant cliff ridges
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.05)';
+    for (let i = 0; i < 18; i++) {
+      const px = rng() * cw;
+      const py = rng() * ch;
+      ctx.beginPath();
+      ctx.ellipse(px, py, 60 + rng() * 90, 20 + rng() * 35, (rng() - 0.5) * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Translate origin into level world space
+  ctx.save();
+  ctx.translate(m, m);
+
+  // 2) ELEVATED CHAMBER CLIFF DROP WALL (58px tall under south edge!)
+  const cliffH = 58;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(10, 14, level.width, level.height + cliffH + 14);
+
+  const cliffGrad = ctx.createLinearGradient(0, level.height - 20, 0, level.height + cliffH);
+  cliffGrad.addColorStop(0, pal.wallTop);
+  cliffGrad.addColorStop(0.28, pal.wallFront);
+  cliffGrad.addColorStop(1, '#07080d');
+  ctx.fillStyle = cliffGrad;
+  ctx.fillRect(16, level.height - 22, level.width - 32, cliffH + 22);
+
+  // Vertical structural ribs along the south cliff facade
+  for (let x = 52; x < level.width - 40; x += 68) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    ctx.fillRect(x, level.height - 18, 12, cliffH + 18);
+    ctx.fillStyle = pal.accent;
+    ctx.fillRect(x + 12, level.height - 18, 2, cliffH + 12);
+  }
+  // Glowing abyss rim along the bottom edge of the platform
+  ctx.fillStyle = pal.wallTrim;
+  ctx.globalAlpha = 0.45;
+  ctx.fillRect(18, level.height - 20, level.width - 36, 3);
+  ctx.globalAlpha = 1;
+
+  // Heavy outer steel/stone parapet apron framing the arena
+  ctx.fillStyle = pal.wallFront;
+  ctx.fillRect(12, 12, level.width - 24, level.height - 24);
+  ctx.strokeStyle = pal.wallCap;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(16, 16, level.width - 32, level.height - 32);
+
+  // 3) MULTI-MATERIAL FLOOR DECK (Arknights Tactical Deployment Grid)
   const tile = 56;
   ctx.save();
   ctx.beginPath();
@@ -151,72 +297,88 @@ export function buildLevelFloorCache(level: LevelDef): HTMLCanvasElement {
       ctx.fillStyle = (ix + iy) % 2 === 0 ? pal.baseA : pal.baseB;
       ctx.fillRect(x, y, tile, tile);
 
-      // Subtle top/left tile bevel highlight
-      ctx.strokeStyle = pal.bevel;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x + 1, y + 1, tile - 2, tile - 2);
+      // Subtle warm/cool panel variation
+      const shade = rng();
+      if (shade < 0.25) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
+        ctx.fillRect(x + 2, y + 2, tile - 4, tile - 4);
+      } else if (shade > 0.78) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.09)';
+        ctx.fillRect(x + 2, y + 2, tile - 4, tile - 4);
+      }
 
-      // Mortar seam
+      // Micro-grain surface texture
+      for (let g = 0; g < 6; g++) {
+        ctx.fillStyle = g % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.08)';
+        ctx.fillRect(x + rng() * (tile - 3), y + rng() * (tile - 3), 2 + rng() * 3, 2);
+      }
+
+      // Crisp inner bevel highlight (top/left lit)
+      ctx.strokeStyle = pal.bevel;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x + 1, y + tile - 1);
+      ctx.lineTo(x + 1, y + 1);
+      ctx.lineTo(x + tile - 1, y + 1);
+      ctx.stroke();
+
+      // Deep mortar seam
       ctx.strokeStyle = pal.mortar;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.6;
       ctx.strokeRect(x, y, tile, tile);
 
-      // Random industrial floor detailing
+      // Biome storytelling floor decals
       const roll = rng();
       if (roll < 0.16) {
-        // Subtle rivet / corner bracket
         ctx.fillStyle = pal.bevel;
         ctx.fillRect(x + 5, y + 5, 3, 3);
         ctx.fillRect(x + tile - 8, y + 5, 3, 3);
         ctx.fillRect(x + 5, y + tile - 8, 3, 3);
         ctx.fillRect(x + tile - 8, y + tile - 8, 3, 3);
-      } else if (roll < 0.25 && level.biome === 'tundra') {
-        // Drifted snow patch in tile corner
-        ctx.fillStyle = 'rgba(224, 242, 254, 0.10)';
+      } else if (roll < 0.27 && level.biome === 'tundra') {
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.13)';
         ctx.beginPath();
-        ctx.ellipse(
-          x + 12 + rng() * 32,
-          y + 12 + rng() * 32,
-          12 + rng() * 14,
-          7 + rng() * 9,
-          rng() * Math.PI,
-          0,
-          Math.PI * 2,
-        );
+        ctx.ellipse(x + 14 + rng() * 28, y + 14 + rng() * 28, 13 + rng() * 14, 7 + rng() * 9, rng() * Math.PI, 0, Math.PI * 2);
         ctx.fill();
-      } else if (roll < 0.26 && level.biome === 'chernobog') {
-        // Scorch crack / grate
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.36)';
-        ctx.lineWidth = 1.2;
+      } else if (roll < 0.28 && level.biome === 'chernobog') {
+        if (roll < 0.21) {
+          // Industrial under-lit furnace grate
+          ctx.fillStyle = 'rgba(10, 8, 10, 0.72)';
+          ctx.fillRect(x + 8, y + 8, tile - 16, tile - 16);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+          for (let gy = y + 12; gy < y + tile - 12; gy += 7) {
+            ctx.fillRect(x + 12, gy, tile - 24, 2.5);
+          }
+        } else {
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.42)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(x + 8, y + 10);
+          ctx.lineTo(x + 28, y + 26);
+          ctx.lineTo(x + 44, y + 20);
+          ctx.stroke();
+        }
+      } else if (roll < 0.3 && level.biome === 'sarkaz') {
+        ctx.strokeStyle = roll < 0.22 ? 'rgba(249, 115, 22, 0.45)' : 'rgba(192, 132, 252, 0.38)';
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.moveTo(x + 10, y + 12);
-        ctx.lineTo(x + 28, y + 26);
-        ctx.lineTo(x + 42, y + 22);
-        ctx.stroke();
-      } else if (roll < 0.28 && level.biome === 'sarkaz') {
-        // Glowing volcanic basalt magma / purple Originium fissure
-        ctx.strokeStyle = roll < 0.19 ? 'rgba(249, 115, 22, 0.34)' : 'rgba(192, 132, 252, 0.32)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(x + rng() * 14, y + 6);
+        ctx.moveTo(x + rng() * 14, y + 4);
         ctx.lineTo(x + 26 + (rng() - 0.5) * 14, y + 28);
-        ctx.lineTo(x + 42 + rng() * 10, y + tile - 4);
+        ctx.lineTo(x + 44 + rng() * 8, y + tile - 4);
         ctx.stroke();
-      } else if (roll < 0.30 && level.biome === 'glacier') {
-        // Crystalline cyan ice fracture lines
-        ctx.strokeStyle = 'rgba(165, 243, 252, 0.28)';
-        ctx.lineWidth = 1.2;
+      } else if (roll < 0.32 && level.biome === 'glacier') {
+        ctx.strokeStyle = 'rgba(165, 243, 252, 0.34)';
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(x + 6, y + rng() * 18);
         ctx.lineTo(x + 30, y + 26 + (rng() - 0.5) * 12);
-        ctx.lineTo(x + tile - 4, y + 40);
+        ctx.lineTo(x + tile - 4, y + 42);
         ctx.moveTo(x + 30, y + 26);
-        ctx.lineTo(x + 20, y + tile - 4);
+        ctx.lineTo(x + 18, y + tile - 4);
         ctx.stroke();
-      } else if (roll < 0.24 && level.biome === 'citadel') {
-        // Glowing Originium floor vein inlay
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.18)';
-        ctx.lineWidth = 1.5;
+      } else if (roll < 0.28 && level.biome === 'citadel') {
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.24)';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(x, y + tile * 0.5);
         ctx.lineTo(x + tile * 0.38, y + tile * 0.5);
@@ -227,21 +389,65 @@ export function buildLevelFloorCache(level: LevelDef): HTMLCanvasElement {
     }
   }
 
-  // Painted Arknights tactical deployment markings & operation code stencil
+  // Grand crimson imperial throne carpet leading toward Bosses in Sarkaz / Citadel Boss Arenas!
+  if (level.objectiveType === 'boss') {
+    const cy = level.height * 0.5;
+    const carpetH = 92;
+    ctx.fillStyle = level.biome === 'citadel' ? 'rgba(159, 18, 57, 0.34)' : 'rgba(124, 45, 18, 0.32)';
+    ctx.fillRect(level.spawn.x - 10, cy - carpetH * 0.5, level.exit.x - level.spawn.x + 20, carpetH);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.52)';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(level.spawn.x - 10, cy - carpetH * 0.5 + 4, level.exit.x - level.spawn.x + 20, carpetH - 8);
+    // Ornamental central boss seal medallion
+    ctx.save();
+    ctx.translate(level.width * 0.5, cy);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.24)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 118, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([12, 8]);
+    ctx.beginPath();
+    ctx.arc(0, 0, 140, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Subtle floor directional tactical guide chevrons from spawn toward exit
+  const guideAng = Math.atan2(level.exit.y - level.spawn.y, level.exit.x - level.spawn.x);
   ctx.save();
-  ctx.fillStyle = pal.decal;
-  ctx.font = '800 54px ui-monospace, SFMono-Regular, Menlo, monospace';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.fillText(level.code, 48, 42);
-  ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-  ctx.fillText(`${level.subtitle} // ${level.biome.toUpperCase()}`, 50, 102);
+  ctx.strokeStyle = pal.accent;
+  ctx.lineWidth = 2.2;
+  for (let i = 1; i <= 3; i++) {
+    const gx = level.spawn.x + Math.cos(guideAng) * (58 + i * 34);
+    const gy = level.spawn.y + Math.sin(guideAng) * (58 + i * 34);
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.rotate(guideAng);
+    ctx.beginPath();
+    ctx.moveTo(-6, -10);
+    ctx.lineTo(6, 0);
+    ctx.lineTo(-6, 10);
+    ctx.stroke();
+    ctx.restore();
+  }
   ctx.restore();
 
-  // Hazard strips beneath spawn pad & around gates
+  // Painted Arknights tactical operation code stencil
+  ctx.save();
+  ctx.fillStyle = pal.decal;
+  ctx.font = '800 58px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(level.code, 48, 40);
+  ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(`${level.subtitle} // ${level.biome.toUpperCase()}`, 50, 104);
+  ctx.restore();
+
+  // Reinforced deployment spawn pad
   drawHazardStripeRect(ctx, level.spawn.x - 42, level.spawn.y - 42, 84, 6, '#f59e0b', '#141418');
   drawHazardStripeRect(ctx, level.spawn.x - 42, level.spawn.y + 36, 84, 6, '#f59e0b', '#141418');
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.36)';
   ctx.lineWidth = 2;
   ctx.strokeRect(level.spawn.x - 42, level.spawn.y - 36, 84, 72);
 
@@ -251,88 +457,109 @@ export function buildLevelFloorCache(level: LevelDef): HTMLCanvasElement {
       const gy = Math.min(w.y1, w.y2) - 10;
       const gw = Math.abs(w.x2 - w.x1) + 20;
       const gh = Math.abs(w.y2 - w.y1) + 20;
-      drawHazardStripeRect(ctx, gx, gy, gw, gh, 'rgba(245,158,11,0.28)', 'rgba(20,20,26,0.45)');
+      drawHazardStripeRect(ctx, gx, gy, gw, gh, 'rgba(245,158,11,0.34)', 'rgba(20,20,26,0.55)');
     }
   }
 
-  // Soft ambient floor snowdrifts / ash piles / debris near border corners
-  const pileCount = 12;
-  for (let i = 0; i < pileCount; i++) {
-    const px = 64 + rng() * (level.width - 128);
-    const py = 64 + rng() * (level.height - 128);
-    const rad = 18 + rng() * 34;
-    const gr = ctx.createRadialGradient(px, py, 2, px, py, rad);
-    if (level.biome === 'tundra') {
-      gr.addColorStop(0, 'rgba(224, 242, 254, 0.14)');
-      gr.addColorStop(1, 'rgba(224, 242, 254, 0)');
-    } else if (level.biome === 'chernobog') {
-      gr.addColorStop(0, 'rgba(245, 158, 11, 0.10)');
-      gr.addColorStop(1, 'rgba(245, 158, 11, 0)');
-    } else if (level.biome === 'sarkaz') {
-      gr.addColorStop(0, i % 2 === 0 ? 'rgba(249, 115, 22, 0.15)' : 'rgba(168, 85, 247, 0.12)');
-      gr.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    } else if (level.biome === 'glacier') {
-      gr.addColorStop(0, 'rgba(34, 211, 238, 0.14)');
-      gr.addColorStop(1, 'rgba(34, 211, 238, 0)');
-    } else {
-      gr.addColorStop(0, 'rgba(225, 29, 72, 0.12)');
-      gr.addColorStop(1, 'rgba(225, 29, 72, 0)');
-    }
-    ctx.fillStyle = gr;
+  // Deep directional drop shadows beneath all active solid/reflector/crystal walls
+  for (const w of level.walls) {
+    if (!isWallActive(w as never)) continue;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.44)';
+    ctx.lineWidth = 20;
+    ctx.lineCap = 'square';
     ctx.beginPath();
-    ctx.arc(px, py, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Subtle decorative steel crates tucked near corners (non-blocking)
-  const crateSpots = [
-    { x: 42, y: 42 },
-    { x: level.width - 70, y: 42 },
-    { x: 42, y: level.height - 70 },
-    { x: level.width - 70, y: level.height - 70 },
-  ];
-  for (const sp of crateSpots) {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-    ctx.fillRect(sp.x + 3, sp.y + 4, 24, 22);
-    ctx.fillStyle = pal.wallTop;
-    ctx.fillRect(sp.x, sp.y, 24, 20);
-    ctx.strokeStyle = pal.accent;
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(sp.x, sp.y, 24, 20);
-    ctx.beginPath();
-    ctx.moveTo(sp.x, sp.y);
-    ctx.lineTo(sp.x + 24, sp.y + 20);
+    ctx.moveTo(w.x1 + 12, w.y1 + 16);
+    ctx.lineTo(w.x2 + 12, w.y2 + 16);
     ctx.stroke();
+    ctx.restore();
   }
 
-  // Floor contact shadow around perimeter walls
+  // Ambient corner darkening inside the deck for dramatic Hades contrast
   const edgeGlow = ctx.createRadialGradient(
     level.width * 0.5,
     level.height * 0.5,
-    Math.min(level.width, level.height) * 0.25,
+    Math.min(level.width, level.height) * 0.28,
     level.width * 0.5,
     level.height * 0.5,
-    Math.max(level.width, level.height) * 0.65,
+    Math.max(level.width, level.height) * 0.68,
   );
   edgeGlow.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  edgeGlow.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
+  edgeGlow.addColorStop(1, 'rgba(0, 0, 0, 0.36)');
   ctx.fillStyle = edgeGlow;
   ctx.fillRect(24, 24, level.width - 48, level.height - 48);
 
-  // Subtle floor grid overlay lines around active walls
-  for (const w of level.walls) {
-    if (!isWallActive(w as never) || w.kind !== 'solid') continue;
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.34)';
-    ctx.lineWidth = 12;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(w.x1, w.y1 + 5);
-    ctx.lineTo(w.x2, w.y2 + 5);
-    ctx.stroke();
+  ctx.restore(); // end floor clip
+  ctx.restore(); // end translate(m, m)
+
+  // 4) AUTO-PLACE HADES BRAZIERS, PROPS & DYNAMIC LIGHTS
+  const brazierColor =
+    level.biome === 'tundra' || level.biome === 'glacier'
+      ? '#38bdf8'
+      : level.biome === 'sarkaz'
+        ? '#f97316'
+        : level.biome === 'citadel'
+          ? '#fb7185'
+          : '#f59e0b';
+
+  const cornerBraziers: Vec2[] = [
+    { x: 52, y: 52 },
+    { x: level.width - 52, y: 52 },
+    { x: 52, y: level.height - 52 },
+    { x: level.width - 52, y: level.height - 52 },
+  ];
+  for (let i = 0; i < cornerBraziers.length; i++) {
+    const bp = cornerBraziers[i];
+    props.push({ x: bp.x, y: bp.y, kind: 'brazier', angle: 0, scale: 1 });
+    lights.push({ x: bp.x, y: bp.y - 12, radius: 220, color: brazierColor, intensity: 0.48, flicker: 0.14, phase: i * 1.7 });
   }
 
-  ctx.restore();
-  return c;
+  // Pair braziers flanking Boss arena or central switches/pylons
+  for (let i = 0; i < level.switches.length; i++) {
+    const sw = level.switches[i];
+    lights.push({ x: sw.pos.x, y: sw.pos.y, radius: 130, color: '#f59e0b', intensity: 0.32, flicker: 0.08, phase: i });
+  }
+  for (let i = 0; i < (level.pylons?.length ?? 0); i++) {
+    const py = level.pylons![i];
+    lights.push({ x: py.pos.x, y: py.pos.y, radius: 150, color: '#38bdf8', intensity: 0.34, flicker: 0.1, phase: i + 1 });
+  }
+  // Spawn & exit lighting beacons
+  lights.push({ x: level.spawn.x, y: level.spawn.y, radius: 170, color: '#f59e0b', intensity: 0.32, flicker: 0.06, phase: 0.4 });
+  lights.push({ x: level.exit.x, y: level.exit.y, radius: 195, color: '#38bdf8', intensity: 0.42, flicker: 0.08, phase: 2.1 });
+
+  // Tattered crimson Reunion banners mounted symmetrically along north wall
+  for (let x = 190; x < level.width - 150; x += 260) {
+    props.push({ x, y: 28, kind: 'banner', angle: 0, scale: 1 });
+  }
+
+  // Extra atmospheric braziers flanking Boss pillars
+  if (level.objectiveType === 'boss') {
+    const midY = level.height * 0.5;
+    const spots: Vec2[] = [
+      { x: 350, y: midY - 210 },
+      { x: 350, y: midY + 210 },
+      { x: level.width - 350, y: midY - 210 },
+      { x: level.width - 350, y: midY + 210 },
+    ];
+    spots.forEach((p, idx) => {
+      props.push({ x: p.x, y: p.y, kind: 'brazier', angle: 0, scale: 1.08 });
+      lights.push({ x: p.x, y: p.y - 12, radius: 230, color: brazierColor, intensity: 0.55, flicker: 0.16, phase: idx * 2.2 });
+    });
+  }
+
+  // Crates & floor vents tucked neatly along side margins
+  props.push(
+    { x: 86, y: level.height - 62, kind: 'crate', angle: 0.08, scale: 1 },
+    { x: level.width - 86, y: 66, kind: 'crate', angle: -0.06, scale: 0.95 },
+    { x: level.width * 0.35, y: 64, kind: 'vent', angle: 0, scale: 1 },
+    { x: level.width * 0.65, y: level.height - 64, kind: 'vent', angle: 0, scale: 1 },
+  );
+
+  return { floorCanvas: c, margin: m, lights, props };
+}
+
+export function buildLevelFloorCache(level: LevelDef): HTMLCanvasElement {
+  return buildLevelScene(level).floorCanvas;
 }
 
 /**

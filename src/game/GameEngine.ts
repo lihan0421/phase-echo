@@ -1,11 +1,13 @@
 import type { SoundEngine } from '../audio/SoundEngine';
 import {
+  angleDiff,
   clamp,
   dist,
   isPointInDampener,
   isWallActive,
   lerp,
   lineOfSightClear,
+  moveCircleWithSubsteps,
   normalize,
   resolveCircleWallCollision,
   segmentDistanceToPoint,
@@ -17,6 +19,13 @@ import {
   pruneInterferencePairs,
   type InterferenceState,
 } from './interference';
+import {
+  buildNavGrid,
+  computeEnemySeparation,
+  findPath,
+  pathLength,
+  type NavGrid,
+} from './pathfinding';
 import { computeRelicModifiers } from './relics';
 import { computeTalentModifiers } from './talents';
 import type {
@@ -106,7 +115,12 @@ export class GameEngine {
   public playerPos: Vec2 = { x: 100, y: 100 };
   public playerVel: Vec2 = { x: 0, y: 0 };
   public playerFacing = 0;
+  public playerFacingX: 1 | -1 = 1;
+  public actualMoveSpeed = 0;
+  public aimCursorWorld: Vec2 | null = null;
   public readonly playerRadius = 13;
+  public pendingEnemyAnims: Array<{ id: string; kind: 'attack' | 'skill'; phase: 1 | 2 }> = [];
+  private navGrid: NavGrid | null = null;
 
   public hp = 3;
   public maxHp = 3;
@@ -268,6 +282,9 @@ export class GameEngine {
     this.playerPos = { x: level.spawn.x, y: level.spawn.y };
     this.playerVel = { x: 0, y: 0 };
     this.playerFacing = Math.atan2(level.exit.y - level.spawn.y, level.exit.x - level.spawn.x);
+    this.playerFacingX = Math.cos(this.playerFacing) < -0.1 ? -1 : 1;
+    this.actualMoveSpeed = 0;
+    this.pendingEnemyAnims = [];
 
     this.walls = level.walls.map((w) => ({
       ...w,
@@ -315,12 +332,37 @@ export class GameEngine {
                       ? 106
                       : 72;
 
+      const initialFacing = e.pos.x > level.spawn.x ? Math.PI : 0;
+      const visionRange =
+        e.kind === 'sniper'
+          ? 460
+          : e.kind === 'hound'
+            ? 255
+            : e.kind === 'lurker'
+              ? 230
+              : e.kind === 'drone'
+                ? (e.searchRange ?? 170)
+                : e.kind === 'resonator'
+                  ? 140
+                  : 225;
+      const visionHalfAngle =
+        e.kind === 'sniper'
+          ? 1.05
+          : e.kind === 'hound'
+            ? 0.92
+            : e.kind === 'lurker'
+              ? 1.1
+              : e.kind === 'drone'
+                ? 0.42
+                : 0.78;
+
       return {
         id: e.id,
         kind: e.kind,
         pos: { x: e.pos.x, y: e.pos.y },
         vel: { x: 0, y: 0 },
-        facing: e.pos.x > level.spawn.x ? Math.PI : 0,
+        facing: initialFacing,
+        facingX: e.pos.x > level.spawn.x ? -1 : 1,
         radius:
           e.kind === 'boss_patriot'
             ? 30
@@ -335,6 +377,16 @@ export class GameEngine {
                     : 13,
         state: e.kind === 'lurker' ? 'idle' : e.patrolPoints && e.patrolPoints.length > 0 ? 'patrol' : 'idle',
         targetPos: null,
+        lastKnownPos: null,
+        awareness: 0,
+        path: [],
+        pathTimer: 0,
+        searchTimer: 0,
+        attackWindup: 0,
+        stuckTimer: 0,
+        lastCheckPos: { x: e.pos.x, y: e.pos.y },
+        visionRange,
+        visionHalfAngle,
         illumination: isBoss ? 0.9 : 0.14,
         stunTimer: 0,
         deafTimer: 0,
@@ -359,10 +411,12 @@ export class GameEngine {
         attackCooldown: 1.6,
         searchAngle: e.searchAngle ?? 0,
         searchSweepSpeed: e.searchSweepSpeed ?? 1.25,
-        searchRange: e.searchRange ?? 165,
+        searchRange: e.searchRange ?? 170,
         title: e.title,
       };
     });
+
+    this.rebuildNavGrid();
 
     this.waves = [];
     this.beacons = [];
@@ -510,13 +564,45 @@ export class GameEngine {
     return true;
   }
 
-  /** Skill 2: 阂断骤雪 — Piercing blazing sword wave damaging Bosses, breaking crystals & activating switches/pylons */
+  /** Skill 2: 阂断骤雪 — Piercing blazing sword wave aimed toward cursor (or soft auto-aim on touch) */
   public useSkill2(): boolean {
     if (this.screen !== 'playing' || this.skill2Cd > 0) return false;
     this.skill2Cd = this.getSkill2MaxCd();
     this.castAnimTimer = 0.3;
     this.castAnimPhase = 1;
-    const dir = { x: Math.cos(this.playerFacing), y: Math.sin(this.playerFacing) };
+
+    let aimAngle = this.playerFacing;
+    if (this.aimCursorWorld && dist(this.playerPos, this.aimCursorWorld) > 12) {
+      aimAngle = Math.atan2(
+        this.aimCursorWorld.y - this.playerPos.y,
+        this.aimCursorWorld.x - this.playerPos.x,
+      );
+      this.playerFacing = aimAngle;
+      if (Math.abs(this.aimCursorWorld.x - this.playerPos.x) > 10) {
+        this.playerFacingX = this.aimCursorWorld.x >= this.playerPos.x ? 1 : -1;
+      }
+    } else {
+      // Gentle auto-assist toward nearest enemy within ±35° and 380px
+      let bestAngle = aimAngle;
+      let bestDist = 380;
+      for (const e of this.enemies) {
+        if (e.hp <= 0) continue;
+        const d = dist(this.playerPos, e.pos);
+        if (d > bestDist) continue;
+        const ang = Math.atan2(e.pos.y - this.playerPos.y, e.pos.x - this.playerPos.x);
+        if (Math.abs(angleDiff(ang, aimAngle)) <= 0.62) {
+          bestDist = d;
+          bestAngle = ang;
+        }
+      }
+      aimAngle = bestAngle;
+      this.playerFacing = aimAngle;
+      if (Math.abs(Math.cos(aimAngle)) > 0.25) {
+        this.playerFacingX = Math.cos(aimAngle) >= 0 ? 1 : -1;
+      }
+    }
+
+    const dir = { x: Math.cos(aimAngle), y: Math.sin(aimAngle) };
     const slash: SwordSlash = {
       id: this.nextSlashId++,
       pos: { x: this.playerPos.x + dir.x * 20, y: this.playerPos.y + dir.y * 20 },
@@ -572,6 +658,9 @@ export class GameEngine {
     }
     const startPos = { x: this.playerPos.x, y: this.playerPos.y };
     this.playerFacing = Math.atan2(this.dashDir.y, this.dashDir.x);
+    if (Math.abs(this.dashDir.x) > 0.15) {
+      this.playerFacingX = this.dashDir.x >= 0 ? 1 : -1;
+    }
     this.dashTimer = 0.16;
     this.dashCooldown = this.getDashMaxCd();
     this.spawnParticles(this.playerPos, '#f59e0b', 12, 40, 155, 'spark');
@@ -713,6 +802,11 @@ export class GameEngine {
     if (this.level) {
       this.aimWorldTarget.x = clamp(this.aimWorldTarget.x, 36, this.level.width - 36);
       this.aimWorldTarget.y = clamp(this.aimWorldTarget.y, 36, this.level.height - 36);
+    }
+    const aimDx = this.aimWorldTarget.x - this.playerPos.x;
+    if (Math.abs(aimDx) > 10) {
+      this.playerFacingX = aimDx >= 0 ? 1 : -1;
+      this.playerFacing = Math.atan2(this.aimWorldTarget.y - this.playerPos.y, aimDx);
     }
   }
 
@@ -1014,11 +1108,13 @@ export class GameEngine {
       s.pos.y += s.dir.y * s.speed * dt;
 
       // Break crystals along path
+      let mapChanged = false;
       for (const w of this.walls) {
         if (!isWallActive(w) || w.kind !== 'crystal') continue;
         if (segmentDistanceToPoint(s.pos, w) <= s.radius + 6) {
           w.broken = true;
           w.hitFlash = 1;
+          mapChanged = true;
           this.stats.crystalsBroken++;
           const mid = { x: (w.x1 + w.x2) * 0.5, y: (w.y1 + w.y2) * 0.5 };
           this.sound.playCrystalShatter(this.getStereoPan(mid.x));
@@ -1030,6 +1126,7 @@ export class GameEngine {
       for (const sw of this.switches) {
         if (!sw.activated && dist(s.pos, sw.pos) <= s.radius + sw.radius) {
           sw.activated = true;
+          mapChanged = true;
           this.sound.playGateOpen(this.getStereoPan(sw.pos.x));
           this.spawnFloatingText(sw.pos, '防爆门开启', '#86efac', 'GATE OPEN', 1.05);
           for (const w of this.walls) {
@@ -1040,6 +1137,7 @@ export class GameEngine {
           }
         }
       }
+      if (mapChanged) this.rebuildNavGrid();
 
       // Activate pylons
       for (const p of this.pylons) {
@@ -1169,6 +1267,11 @@ export class GameEngine {
     this.updateParticles(dt);
   }
 
+  public rebuildNavGrid(): void {
+    if (!this.level) return;
+    this.navGrid = buildNavGrid(this.level.width, this.level.height, this.walls, 15, 28);
+  }
+
   private updatePlayer(dt: number): void {
     if (!this.level) return;
     const baseSpeed = this.sneakInput ? 112 : 196;
@@ -1188,30 +1291,36 @@ export class GameEngine {
       this.playerVel.x = nx * speed * mag;
       this.playerVel.y = ny * speed * mag;
       this.playerFacing = Math.atan2(ny, nx);
+      // Only update horizontal facing when moving clearly left/right (vertical W/S preserves facing!)
+      if (Math.abs(this.moveInput.x) > 0.15) {
+        this.playerFacingX = this.moveInput.x >= 0 ? 1 : -1;
+      }
     } else {
       this.playerVel.x *= Math.pow(0.001, dt);
       this.playerVel.y *= Math.pow(0.001, dt);
     }
 
+    const oldPos = { x: this.playerPos.x, y: this.playerPos.y };
     const nextPos = {
       x: this.playerPos.x + this.playerVel.x * dt,
       y: this.playerPos.y + this.playerVel.y * dt,
     };
-    this.playerPos = resolveCircleWallCollision(
+    this.playerPos = moveCircleWithSubsteps(
+      oldPos,
       nextPos,
       this.playerRadius,
       this.walls,
       this.level.width,
       this.level.height,
     );
+    this.actualMoveSpeed = dt > 1e-4 ? dist(oldPos, this.playerPos) / dt : 0;
 
     this.playerInDampener = isPointInDampener(this.playerPos, this.dampeners);
     this.playerInNullZone = this.nullZones.some((z) => dist(this.playerPos, z.pos) <= z.radius);
     this.sound.setNullZoneEffect(this.playerInNullZone);
 
-    const moveSpeed = Math.hypot(this.playerVel.x, this.playerVel.y);
-    const isSneaking = this.sneakInput || moveSpeed < 130 || this.modifiers.silentSteps;
-    if (moveSpeed > 28 && !isSneaking && !this.playerInNullZone && !this.playerInDampener) {
+    const isSneaking = this.sneakInput || this.actualMoveSpeed < 130 || this.modifiers.silentSteps;
+    if (this.actualMoveSpeed > 28 && !isSneaking && !this.playerInNullZone && !this.playerInDampener) {
       this.footstepTimer -= dt;
       if (this.footstepTimer <= 0) {
         this.footstepTimer = 0.44;
@@ -1330,20 +1439,39 @@ export class GameEngine {
           if (w.source === 'player' && this.echoCloakTimer > 0 && (e.kind === 'stalker' || e.kind === 'hound')) continue;
           if (this.nullZones.some((z) => dist(e.pos, z.pos) <= z.radius)) continue;
 
+          // Wall-aware sound hearing: direct LOS OR short A* route around a doorway
+          const heardDirect = lineOfSightClear(w.origin, e.pos, this.walls);
+          let heardAroundCorner = false;
+          if (!heardDirect && d < 175 && this.navGrid) {
+            const p = findPath(this.navGrid, e.pos, w.origin, this.walls, 220);
+            if (p.length > 0 && pathLength(e.pos, p) < 280) {
+              heardAroundCorner = true;
+            }
+          }
+          if (!heardDirect && !heardAroundCorner) continue;
+
           if (e.kind === 'lurker') {
             if (!e.awake) {
               e.awake = true;
               this.sound.playEnemyAlert(e.kind, this.getStereoPan(e.pos.x));
               this.callbacks.onVoiceBark?.('bark_alert_1');
             }
-            e.state = 'chase';
+            e.state = 'investigate';
             e.targetPos = { x: w.origin.x, y: w.origin.y };
-            e.alertTimer = 4.2;
+            e.lastKnownPos = { x: w.origin.x, y: w.origin.y };
+            e.awareness = Math.max(e.awareness, 0.72);
+            e.pathTimer = 0;
+            e.alertTimer = 4.6;
           } else if (e.kind === 'stalker' || e.kind === 'hound') {
-            const wasCalm = e.state === 'patrol' || e.state === 'idle';
-            e.state = 'alert';
+            const wasCalm = e.state === 'patrol' || e.state === 'idle' || e.state === 'search';
+            if (e.state !== 'chase' && e.state !== 'windup') {
+              e.state = 'investigate';
+            }
             e.targetPos = { x: w.origin.x, y: w.origin.y };
-            e.alertTimer = 4.5;
+            e.lastKnownPos = { x: w.origin.x, y: w.origin.y };
+            e.awareness = Math.max(e.awareness, 0.52);
+            e.pathTimer = 0;
+            e.alertTimer = 4.8;
             if (wasCalm) {
               this.sound.playEnemyAlert(e.kind, this.getStereoPan(e.pos.x));
               this.callbacks.onVoiceBark?.('bark_alert_1');
@@ -1424,6 +1552,10 @@ export class GameEngine {
       this.callbacks.onVoiceBark?.('bark_gate_1');
     }
 
+    if (events.brokenCrystals.length > 0 || events.activatedSwitches.length > 0) {
+      this.rebuildNavGrid();
+    }
+
     for (const p of events.activatedPylons) {
       this.sound.playGateOpen(this.getStereoPan(p.pos.x));
       this.spawnParticles(p.pos, '#38bdf8', 22, 55, 180, 'spark');
@@ -1457,6 +1589,87 @@ export class GameEngine {
     }
   }
 
+  private setEnemyFacing(e: Enemy, angle: number): void {
+    e.facing = angle;
+    const dx = Math.cos(angle);
+    if (Math.abs(dx) > 0.18) {
+      e.facingX = dx >= 0 ? 1 : -1;
+    }
+  }
+
+  private followPathToGoal(
+    e: Enemy,
+    goal: Vec2,
+    moveSpeed: number,
+    dt: number,
+    speedMult: number,
+    repathInterval = 0.34,
+  ): void {
+    if (!this.level) return;
+    e.pathTimer -= dt;
+    if (e.pathTimer <= 0 || e.path.length === 0) {
+      e.pathTimer = repathInterval;
+      if (this.navGrid) {
+        const nextPath = findPath(this.navGrid, e.pos, goal, this.walls);
+        e.path = nextPath.length > 0 ? nextPath : [goal];
+      } else {
+        e.path = [goal];
+      }
+    }
+
+    while (e.path.length > 1 && dist(e.pos, e.path[0]) < Math.max(16, e.radius + 4)) {
+      e.path.shift();
+    }
+
+    const wp = e.path[0] ?? goal;
+    const dir = normalize({ x: wp.x - e.pos.x, y: wp.y - e.pos.y });
+    const sep = computeEnemySeparation(e, this.enemies);
+    const steer = normalize({ x: dir.x + sep.x * 0.55, y: dir.y + sep.y * 0.55 });
+    const vx = steer.x * moveSpeed * speedMult;
+    const vy = steer.y * moveSpeed * speedMult;
+    e.vel.x = vx;
+    e.vel.y = vy;
+
+    if (Math.hypot(vx, vy) > 4) {
+      this.setEnemyFacing(e, Math.atan2(dir.y, dir.x));
+    }
+
+    e.pos = moveCircleWithSubsteps(
+      e.pos,
+      { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
+      e.radius,
+      this.walls,
+      this.level.width,
+      this.level.height,
+    );
+
+    // Stuck recovery: force repath or skip patrol point if wedged against a corner
+    e.stuckTimer += dt;
+    if (e.stuckTimer >= 0.45) {
+      const moved = dist(e.pos, e.lastCheckPos);
+      e.lastCheckPos = { x: e.pos.x, y: e.pos.y };
+      e.stuckTimer = 0;
+      if (moved < 5 && moveSpeed > 15) {
+        e.pathTimer = 0;
+        e.path = [];
+        if (e.state === 'patrol' && e.patrolPoints.length > 1) {
+          e.patrolIdx = (e.patrolIdx + 1) % e.patrolPoints.length;
+        }
+      }
+    }
+  }
+
+  private canEnemySeePlayer(e: Enemy, dPlayer: number, hasLos: boolean): boolean {
+    if (!hasLos || this.playerInNullZone || this.echoCloakTimer > 0) return false;
+    const range = e.visionRange * this.talentMods.detectRangeMult;
+    const bodySense = e.kind === 'hound' ? 72 : e.kind === 'lurker' && !e.awake ? 72 : 58;
+    if (dPlayer <= bodySense) return true;
+    if (dPlayer > range) return false;
+    if (e.kind === 'lurker' && !e.awake) return false;
+    const angToPlayer = Math.atan2(this.playerPos.y - e.pos.y, this.playerPos.x - e.pos.x);
+    return Math.abs(angleDiff(angToPlayer, e.facing)) <= e.visionHalfAngle;
+  }
+
   private updateEnemies(dt: number): void {
     if (!this.level) return;
 
@@ -1471,10 +1684,12 @@ export class GameEngine {
 
       if (e.stunTimer > 0) {
         e.stunTimer -= dt;
+        e.attackWindup = 0;
         e.vel.x *= Math.pow(0.02, dt);
         e.vel.y *= Math.pow(0.02, dt);
         if (e.kind !== 'drone') {
-          e.pos = resolveCircleWallCollision(
+          e.pos = moveCircleWithSubsteps(
+            e.pos,
             { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
             e.radius,
             this.walls,
@@ -1484,12 +1699,14 @@ export class GameEngine {
         }
         if (e.stunTimer <= 0) {
           e.state = e.patrolPoints.length > 0 ? 'patrol' : 'idle';
+          e.path = [];
         }
         continue;
       }
 
       if (e.deafTimer > 0) {
         e.deafTimer -= dt;
+        e.awareness = Math.max(0, e.awareness - dt * 0.65);
         if (e.deafTimer <= 0) {
           e.state = e.patrolPoints.length > 0 ? 'patrol' : 'idle';
         }
@@ -1506,46 +1723,55 @@ export class GameEngine {
           if (!inNull && !isPointInDampener(e.pos, this.dampeners)) {
             this.spawnWave(e.pos, 1, 'resonator', 260, 225);
             this.sound.playPulse(1, this.getStereoPan(e.pos.x), true);
+            this.pendingEnemyAnims.push({ id: e.id, kind: 'attack', phase: 1 });
             e.illumination = 1;
           }
         }
       }
 
-      // Sniper: laser lock + high-velocity bolt
+      // Sniper: directional cone + laser lock + high-velocity bolt
       if (e.kind === 'sniper') {
-        const range = 460 * this.talentMods.detectRangeMult;
-        if (!this.playerInNullZone && this.echoCloakTimer <= 0 && dPlayer < range && hasLos && (e.attackCooldown ?? 0) <= 0) {
+        const sees = this.canEnemySeePlayer(e, dPlayer, hasLos);
+        if (sees && (e.attackCooldown ?? 0) <= 0) {
           e.aimTimer = (e.aimTimer ?? 0) + dt;
           e.aimTarget = { x: this.playerPos.x, y: this.playerPos.y };
-          e.facing = Math.atan2(this.playerPos.y - e.pos.y, this.playerPos.x - e.pos.x);
+          this.setEnemyFacing(e, Math.atan2(this.playerPos.y - e.pos.y, this.playerPos.x - e.pos.x));
+          e.awareness = Math.min(1, e.awareness + dt * 1.4);
           e.illumination = 1;
           if (e.aimTimer >= 1.35) {
             const dir = normalize({ x: e.aimTarget.x - e.pos.x, y: e.aimTarget.y - e.pos.y });
             this.enemyProjectiles.push({
               id: this.nextProjId++,
-              pos: { x: e.pos.x + dir.x * 16, y: e.pos.y + dir.y * 16 },
+              pos: { x: e.pos.x + dir.x * 18, y: e.pos.y + dir.y * 18 },
               vel: { x: dir.x * 520, y: dir.y * 520 },
               radius: 6,
               ttl: 1.5,
               color: '#ef4444',
               damage: 1,
             });
+            this.pendingEnemyAnims.push({ id: e.id, kind: 'attack', phase: 1 });
             e.aimTimer = 0;
             e.aimTarget = null;
             e.attackCooldown = 2.4;
             this.sound.playPulse(-1, this.getStereoPan(e.pos.x), true);
           }
         } else {
-          e.aimTimer = Math.max(0, (e.aimTimer ?? 0) - dt * 1.5);
-          if (e.aimTimer <= 0) e.aimTarget = null;
+          e.aimTimer = Math.max(0, (e.aimTimer ?? 0) - dt * 2.0);
+          e.awareness = Math.max(0, e.awareness - dt * 0.55);
+          if (e.aimTimer <= 0) {
+            e.aimTarget = null;
+            // Gentle sentry sweep while idle
+            e.facing += Math.sin(this.ambientTime * 0.9 + i) * dt * 0.55;
+            if (Math.abs(Math.cos(e.facing)) > 0.25) e.facingX = Math.cos(e.facing) >= 0 ? 1 : -1;
+          }
         }
         continue;
       }
 
-      // Drone: wall-ignoring patrol + rotating golden searchlight + telegraphed bomb circle
+      // Drone: wall-ignoring patrol + STRICT searchlight cone check + telegraphed bomb circle
       if (e.kind === 'drone') {
         e.searchAngle = (e.searchAngle ?? 0) + (e.searchSweepSpeed ?? 1.25) * dt;
-        const range = (e.searchRange ?? 165) * this.talentMods.detectRangeMult;
+        const range = (e.searchRange ?? 170) * this.talentMods.detectRangeMult;
         if (e.patrolPoints.length > 0) {
           const target = e.patrolPoints[e.patrolIdx];
           const dir = normalize({ x: target.x - e.pos.x, y: target.y - e.pos.y });
@@ -1553,12 +1779,16 @@ export class GameEngine {
           e.vel.y = dir.y * e.baseSpeed * speedMult;
           e.pos.x += e.vel.x * dt;
           e.pos.y += e.vel.y * dt;
-          e.facing = Math.atan2(dir.y, dir.x);
+          this.setEnemyFacing(e, Math.atan2(dir.y, dir.x));
           if (dist(e.pos, target) < 16) {
             e.patrolIdx = (e.patrolIdx + 1) % e.patrolPoints.length;
           }
         }
-        if (dPlayer < range && !this.playerInNullZone && this.echoCloakTimer <= 0 && (e.attackCooldown ?? 0) <= 0) {
+        const angToP = Math.atan2(this.playerPos.y - e.pos.y, this.playerPos.x - e.pos.x);
+        const insideCone =
+          dPlayer <= range && Math.abs(angleDiff(angToP, e.searchAngle)) <= 0.42;
+        if (insideCone && !this.playerInNullZone && this.echoCloakTimer <= 0 && (e.attackCooldown ?? 0) <= 0) {
+          e.awareness = 1;
           this.hazardZones.push({
             id: this.nextHazardId++,
             kind: 'circle',
@@ -1571,65 +1801,59 @@ export class GameEngine {
             color: '#f59e0b',
             damage: 1,
           });
+          this.pendingEnemyAnims.push({ id: e.id, kind: 'attack', phase: 1 });
           e.attackCooldown = 3.2;
           this.spawnFloatingText(e.pos, '锁定轰炸！', '#fde047', 'ALERT', 0.85);
           this.sound.playEnemyAlert('stalker', this.getStereoPan(e.pos.x));
+        } else {
+          e.awareness = Math.max(0, e.awareness - dt * 0.7);
         }
         continue;
       }
 
-      // Boss AI: Patriot
+      // Boss AI: Patriot (A* around pillars + Spine attack/skill anims + Phase 2 3-spear fan!)
       if (e.kind === 'boss_patriot') {
         e.illumination = 1;
         const dirToP = normalize({ x: this.playerPos.x - e.pos.x, y: this.playerPos.y - e.pos.y });
-        e.facing = Math.atan2(dirToP.y, dirToP.x);
         const speed = e.baseSpeed * (e.phase === 2 ? 1.32 : 1) * speedMult;
         if (dPlayer > 110) {
-          e.vel.x = dirToP.x * speed;
-          e.vel.y = dirToP.y * speed;
+          this.followPathToGoal(e, this.playerPos, speed, dt, 1, 0.28);
         } else {
           e.vel.x *= Math.pow(0.05, dt);
           e.vel.y *= Math.pow(0.05, dt);
+          this.setEnemyFacing(e, Math.atan2(dirToP.y, dirToP.x));
         }
-        e.pos = resolveCircleWallCollision(
-          { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
-          e.radius,
-          this.walls,
-          this.level.width,
-          this.level.height,
-        );
         e.pulseTimer -= dt;
         if (e.pulseTimer <= 0) {
-          e.pulseTimer = e.phase === 2 ? 2.8 : 4.2;
-          const spearRoll = Math.random() < 0.55;
+          e.pulseTimer = e.phase === 2 ? 2.8 : 4.1;
+          const spearRoll = Math.random() < 0.58;
           if (spearRoll) {
-            // Telegraphed long halberd spear line
-            const endPos = {
-              x: e.pos.x + dirToP.x * 520,
-              y: e.pos.y + dirToP.y * 520,
-            };
-            this.hazardZones.push({
-              id: this.nextHazardId++,
-              kind: 'line',
-              pos: { x: e.pos.x, y: e.pos.y },
-              endPos,
-              radius: 26,
-              timer: e.phase === 2 ? 0.92 : 1.25,
-              maxTimer: e.phase === 2 ? 0.92 : 1.25,
-              exploded: false,
-              lingerTimer: 0.3,
-              color: e.phase === 2 ? '#ef4444' : '#f59e0b',
-              damage: 1,
-            });
-            this.spawnFloatingText(e.pos, '掷矛警戒！', '#fde047', 'HALBERD', 1.05);
+            const baseAng = Math.atan2(dirToP.y, dirToP.x);
+            const angles = e.phase === 2 ? [baseAng - 0.28, baseAng, baseAng + 0.28] : [baseAng];
+            for (const ang of angles) {
+              this.hazardZones.push({
+                id: this.nextHazardId++,
+                kind: 'line',
+                pos: { x: e.pos.x, y: e.pos.y },
+                endPos: { x: e.pos.x + Math.cos(ang) * 520, y: e.pos.y + Math.sin(ang) * 520 },
+                radius: 26,
+                timer: e.phase === 2 ? 0.96 : 1.25,
+                maxTimer: e.phase === 2 ? 0.96 : 1.25,
+                exploded: false,
+                lingerTimer: 0.3,
+                color: e.phase === 2 ? '#ef4444' : '#f59e0b',
+                damage: 1,
+              });
+            }
+            this.pendingEnemyAnims.push({ id: e.id, kind: 'attack', phase: e.phase });
+            this.spawnFloatingText(e.pos, e.phase === 2 ? '三重掷矛！' : '掷矛警戒！', '#fde047', 'HALBERD', 1.05);
           } else {
-            // Seismic ring wave around Patriot
             this.spawnWave(e.pos, 1, 'resonator', 340, 250);
             this.hazardZones.push({
               id: this.nextHazardId++,
               kind: 'circle',
               pos: { x: e.pos.x, y: e.pos.y },
-              radius: e.phase === 2 ? 125 : 95,
+              radius: e.phase === 2 ? 132 : 98,
               timer: 1.0,
               maxTimer: 1.0,
               exploded: false,
@@ -1637,6 +1861,7 @@ export class GameEngine {
               color: '#f97316',
               damage: 1,
             });
+            this.pendingEnemyAnims.push({ id: e.id, kind: 'skill', phase: e.phase });
             this.spawnFloatingText(e.pos, '撼地重击', '#fb923c', 'QUAKE', 1.05);
           }
           this.sound.playPulse(1, this.getStereoPan(e.pos.x), true);
@@ -1647,24 +1872,20 @@ export class GameEngine {
         continue;
       }
 
-      // Boss AI: Deathless Black Snake
+      // Boss AI: Deathless Black Snake (A* pillar-smart orbiting + Phase 2 cross-beams + dual-phase waves)
       if (e.kind === 'boss_snake') {
         e.illumination = 1;
         const dirToP = normalize({ x: this.playerPos.x - e.pos.x, y: this.playerPos.y - e.pos.y });
-        e.facing = Math.atan2(dirToP.y, dirToP.x);
         const targetDist = 230;
         const moveSign = dPlayer > targetDist + 40 ? 1 : dPlayer < targetDist - 40 ? -0.6 : 0;
         const orbitDir = { x: -dirToP.y, y: dirToP.x };
         const spd = e.baseSpeed * (e.phase === 2 ? 1.25 : 1) * speedMult;
-        e.vel.x = (dirToP.x * moveSign + orbitDir.x * 0.65) * spd;
-        e.vel.y = (dirToP.y * moveSign + orbitDir.y * 0.65) * spd;
-        e.pos = resolveCircleWallCollision(
-          { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
-          e.radius,
-          this.walls,
-          this.level.width,
-          this.level.height,
-        );
+        const desiredPos = {
+          x: clamp(e.pos.x + (dirToP.x * moveSign + orbitDir.x * 0.72) * 140, 58, this.level.width - 58),
+          y: clamp(e.pos.y + (dirToP.y * moveSign + orbitDir.y * 0.72) * 140, 58, this.level.height - 58),
+        };
+        this.followPathToGoal(e, desiredPos, spd, dt, 1, 0.35);
+        this.setEnemyFacing(e, Math.atan2(dirToP.y, dirToP.x));
         e.pulseTimer -= dt;
         if (e.pulseTimer <= 0) {
           e.pulseTimer = e.phase === 2 ? 2.25 : 3.2;
@@ -1690,6 +1911,31 @@ export class GameEngine {
               damage: 1,
             });
           }
+          if (e.phase === 2) {
+            // Blazing cross-line beams centered on player
+            for (const ang of [0, Math.PI * 0.5]) {
+              this.hazardZones.push({
+                id: this.nextHazardId++,
+                kind: 'line',
+                pos: {
+                  x: this.playerPos.x - Math.cos(ang) * 260,
+                  y: this.playerPos.y - Math.sin(ang) * 260,
+                },
+                endPos: {
+                  x: this.playerPos.x + Math.cos(ang) * 260,
+                  y: this.playerPos.y + Math.sin(ang) * 260,
+                },
+                radius: 22,
+                timer: 1.25,
+                maxTimer: 1.25,
+                exploded: false,
+                lingerTimer: 0.32,
+                color: '#e11d48',
+                damage: 1,
+              });
+            }
+          }
+          this.pendingEnemyAnims.push({ id: e.id, kind: e.phase === 2 ? 'skill' : 'attack', phase: e.phase });
           this.spawnFloatingText(
             e.pos,
             phase === -1 ? '黑蛇炽焰(−)' : '焚世炎波(+)',
@@ -1705,73 +1951,121 @@ export class GameEngine {
         continue;
       }
 
-      // Standard proximity detection for stalker / hound / lurker
-      const detectR =
-        (e.kind === 'lurker' && !e.awake ? 68 : e.kind === 'hound' ? 145 : 112) *
-        this.talentMods.detectRangeMult;
-      if (
-        e.deafTimer <= 0 &&
-        !this.playerInNullZone &&
-        this.echoCloakTimer <= 0 &&
-        e.kind !== 'resonator' &&
-        dPlayer < detectR &&
-        hasLos
-      ) {
-        if (!e.awake) {
-          e.awake = true;
-          this.sound.playEnemyAlert(e.kind, this.getStereoPan(e.pos.x));
+      // ===== Tactical Melee AI (stalker / hound / lurker / resonator) =====
+      // 1) Telegraphed attack windup (fair Hades-style dash-dodge window!)
+      if (e.state === 'windup') {
+        e.vel.x *= Math.pow(0.02, dt);
+        e.vel.y *= Math.pow(0.02, dt);
+        e.attackWindup -= dt;
+        if (e.attackWindup <= 0) {
+          const strikeRange = e.radius + this.playerRadius + 22;
+          if (dPlayer <= strikeRange && this.dashTimer <= 0.02) {
+            this.damagePlayer(1, e.pos);
+            if (this.screen !== 'playing') return;
+          }
+          e.attackCooldown = 0.65;
+          e.state = 'chase';
+          e.pathTimer = 0;
         }
-        e.state = 'chase';
-        e.targetPos = { x: this.playerPos.x, y: this.playerPos.y };
-        e.alertTimer = e.kind === 'hound' ? 3.4 : 2.6;
+        continue;
       }
 
-      let moveTarget: Vec2 | null = null;
-      let moveSpeed = e.baseSpeed * 0.52;
+      // 2) Directional Vision Cone + Smooth Awareness Meter (0..1)
+      const seesPlayer = e.deafTimer <= 0 && this.canEnemySeePlayer(e, dPlayer, hasLos);
+      if (e.kind !== 'resonator') {
+        if (seesPlayer) {
+          const proximity = clamp(1 - dPlayer / Math.max(80, e.visionRange), 0, 1);
+          const fillRate = (1.25 + proximity * 1.65) * (this.sneakInput ? 0.55 : 1);
+          e.awareness = Math.min(1, e.awareness + dt * fillRate);
+          e.lastKnownPos = { x: this.playerPos.x, y: this.playerPos.y };
+          e.targetPos = { x: this.playerPos.x, y: this.playerPos.y };
+          e.alertTimer = e.kind === 'hound' ? 3.8 : 3.0;
+          if (!e.awake) {
+            e.awake = true;
+          }
+          if (e.awareness >= 1 && e.state !== 'chase') {
+            e.state = 'chase';
+            e.pathTimer = 0;
+            this.sound.playEnemyAlert(e.kind, this.getStereoPan(e.pos.x));
+            this.spawnFloatingText(e.pos, '发现!', '#ef4444', 'SPOTTED', 0.85, 76);
+          } else if (e.state === 'patrol' || e.state === 'idle' || e.state === 'search') {
+            e.state = 'investigate';
+            e.pathTimer = 0;
+          }
+        } else {
+          e.awareness = Math.max(0, e.awareness - dt * (e.state === 'chase' ? 0.25 : 0.42));
+        }
+      }
 
-      if ((e.state === 'alert' || e.state === 'chase') && e.targetPos && e.deafTimer <= 0) {
-        moveTarget = e.targetPos;
-        moveSpeed = e.kind === 'stalker' || e.kind === 'hound' ? e.baseSpeed : e.baseSpeed * 0.92;
+      // 3) State Machine Movement with A* pathfinding
+      if (e.state === 'chase' && e.deafTimer <= 0) {
+        const goal = seesPlayer ? this.playerPos : (e.lastKnownPos ?? e.targetPos);
+        if (
+          seesPlayer &&
+          e.kind !== 'resonator' &&
+          (e.attackCooldown ?? 0) <= 0 &&
+          dPlayer <= e.radius + this.playerRadius + 16
+        ) {
+          e.state = 'windup';
+          e.attackWindup = e.kind === 'hound' ? 0.2 : 0.26;
+          this.setEnemyFacing(e, Math.atan2(this.playerPos.y - e.pos.y, this.playerPos.x - e.pos.x));
+          this.pendingEnemyAnims.push({ id: e.id, kind: 'attack', phase: 1 });
+          continue;
+        }
+        if (goal) {
+          this.followPathToGoal(e, goal, e.baseSpeed, dt, speedMult, 0.3);
+          if (!seesPlayer) {
+            e.alertTimer -= dt;
+            if (dist(e.pos, goal) < 22 || e.alertTimer <= 0) {
+              e.state = 'search';
+              e.searchTimer = 1.45;
+              e.path = [];
+            }
+          }
+        } else {
+          e.state = 'search';
+          e.searchTimer = 1.2;
+        }
+      } else if ((e.state === 'investigate' || e.state === 'alert') && e.targetPos && e.deafTimer <= 0) {
+        this.followPathToGoal(e, e.targetPos, e.baseSpeed * 0.78, dt, speedMult, 0.38);
         e.alertTimer -= dt;
-        if (dist(e.pos, e.targetPos) < 18 || e.alertTimer <= 0) {
+        if (dist(e.pos, e.targetPos) < 22 || e.alertTimer <= 0) {
           e.targetPos = null;
+          e.state = 'search';
+          e.searchTimer = 1.45;
+          e.path = [];
+        }
+      } else if (e.state === 'search') {
+        e.vel.x *= Math.pow(0.02, dt);
+        e.vel.y *= Math.pow(0.02, dt);
+        e.searchTimer -= dt;
+        // Sweep gaze left and right to look for Talulah
+        e.facing += Math.sin(e.searchTimer * 5.2) * dt * 2.4;
+        if (Math.abs(Math.cos(e.facing)) > 0.22) e.facingX = Math.cos(e.facing) >= 0 ? 1 : -1;
+        if (e.searchTimer <= 0) {
           if (e.kind === 'lurker') {
             e.state = 'idle';
             e.awake = false;
           } else {
             e.state = e.patrolPoints.length > 0 ? 'patrol' : 'idle';
+            e.path = [];
+            e.pathTimer = 0;
           }
         }
       } else if (e.patrolPoints.length > 0 && e.state !== 'deafened') {
-        moveTarget = e.patrolPoints[e.patrolIdx];
-        moveSpeed = e.baseSpeed * 0.56;
-        if (dist(e.pos, moveTarget) < 14) {
+        const pt = e.patrolPoints[e.patrolIdx];
+        this.followPathToGoal(e, pt, e.baseSpeed * 0.56, dt, speedMult, 0.5);
+        if (dist(e.pos, pt) < 18) {
           e.patrolIdx = (e.patrolIdx + 1) % e.patrolPoints.length;
-          moveTarget = e.patrolPoints[e.patrolIdx];
-        }
-      }
-
-      if (moveTarget) {
-        const dir = normalize({ x: moveTarget.x - e.pos.x, y: moveTarget.y - e.pos.y });
-        e.vel.x = dir.x * moveSpeed * speedMult;
-        e.vel.y = dir.y * moveSpeed * speedMult;
-        if (Math.hypot(e.vel.x, e.vel.y) > 2) {
-          e.facing = Math.atan2(dir.y, dir.x);
+          e.path = [];
+          e.pathTimer = 0;
         }
       } else {
         e.vel.x *= Math.pow(0.01, dt);
         e.vel.y *= Math.pow(0.01, dt);
       }
 
-      e.pos = resolveCircleWallCollision(
-        { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
-        e.radius,
-        this.walls,
-        this.level.width,
-        this.level.height,
-      );
-
-      if (dist(e.pos, this.playerPos) < e.radius + this.playerRadius - 3) {
+      if (e.kind !== 'resonator' && dPlayer < e.radius + this.playerRadius - 4 && this.dashTimer <= 0.02) {
         this.damagePlayer(1, e.pos);
         if (this.screen !== 'playing') return;
       }

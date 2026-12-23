@@ -80,6 +80,13 @@ export function segmentIntersectsSegment(
   );
 }
 
+export function angleDiff(a: number, b: number): number {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
 export function lineOfSightClear(a: Vec2, b: Vec2, walls: WallSegment[]): boolean {
   for (let i = 0; i < walls.length; i++) {
     const w = walls[i];
@@ -191,6 +198,84 @@ export function resolveCircleWallCollision(
   }
 
   return { x, y };
+}
+
+/**
+ * Substepped swept circle vs wall-segment movement:
+ * Prevents high-speed dashes from tunneling through thin walls and slides smoothly along walls & doorway corners.
+ */
+export function moveCircleWithSubsteps(
+  prevPos: Vec2,
+  nextPos: Vec2,
+  radius: number,
+  walls: WallSegment[],
+  width: number,
+  height: number,
+): Vec2 {
+  const totalDx = nextPos.x - prevPos.x;
+  const totalDy = nextPos.y - prevPos.y;
+  const totalDist = Math.hypot(totalDx, totalDy);
+  if (totalDist < 1e-5) {
+    return resolveCircleWallCollision(prevPos, radius, walls, width, height);
+  }
+
+  const maxStep = Math.max(4, radius * 0.45);
+  const steps = Math.max(1, Math.ceil(totalDist / maxStep));
+  const stepDx = totalDx / steps;
+  const stepDy = totalDy / steps;
+
+  let cur = { x: prevPos.x, y: prevPos.y };
+
+  for (let s = 0; s < steps; s++) {
+    let target = { x: cur.x + stepDx, y: cur.y + stepDy };
+
+    // Prevent crossing any active thin wall segment during a substep; slide tangentially instead
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (!isWallActive(w)) continue;
+      if (segmentIntersectsSegment(cur, target, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 })) {
+        const wx = w.x2 - w.x1;
+        const wy = w.y2 - w.y1;
+        const wLen = Math.hypot(wx, wy) || 1;
+        const tx = wx / wLen;
+        const ty = wy / wLen;
+        const proj = stepDx * tx + stepDy * ty;
+        target = { x: cur.x + tx * proj, y: cur.y + ty * proj };
+      }
+    }
+
+    // 3 relaxation passes for crisp corner & doorway sliding
+    let x = target.x;
+    let y = target.y;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < walls.length; i++) {
+        const w = walls[i];
+        if (!isWallActive(w)) continue;
+        const closest = closestPointOnSegment({ x, y }, w.x1, w.y1, w.x2, w.y2);
+        const dx = x - closest.x;
+        const dy = y - closest.y;
+        const d = Math.hypot(dx, dy);
+        if (d < radius) {
+          if (d < 1e-5) {
+            const wx = w.x2 - w.x1;
+            const wy = w.y2 - w.y1;
+            const wLen = Math.hypot(wx, wy) || 1;
+            x += (-wy / wLen) * radius;
+            y += (wx / wLen) * radius;
+          } else {
+            const push = radius - d;
+            x += (dx / d) * push;
+            y += (dy / d) * push;
+          }
+        }
+      }
+      x = clamp(x, radius + 4, width - radius - 4);
+      y = clamp(y, radius + 4, height - radius - 4);
+    }
+    cur = { x, y };
+  }
+
+  return cur;
 }
 
 export function isPointInDampener(p: Vec2, dampeners: DampenerZone[]): boolean {

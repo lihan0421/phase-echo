@@ -3,9 +3,10 @@ import { clamp, dist } from './geometry';
 import { SpineManager } from './SpineManager';
 import {
   BIOME_PALETTES,
-  buildLevelFloorCache,
+  buildLevelScene,
   drawEnemySprite,
   drawTalulahSprite,
+  type LevelSceneCache,
 } from './Sprites';
 import type { BiomeId, Vec2, WallSegment } from './types';
 
@@ -21,7 +22,7 @@ export class Renderer {
   private offsetY = 0;
 
   private cachedFloorId: string | null = null;
-  private floorCanvas: HTMLCanvasElement | null = null;
+  private levelScene: LevelSceneCache | null = null;
   private spine = new SpineManager();
   private lastRenderDt = 0;
 
@@ -69,9 +70,9 @@ export class Renderer {
   private ensureFloorCache(): void {
     const level = this.engine.level;
     if (!level) return;
-    if (this.cachedFloorId !== level.id || !this.floorCanvas) {
+    if (this.cachedFloorId !== level.id || !this.levelScene) {
       this.cachedFloorId = level.id;
-      this.floorCanvas = buildLevelFloorCache(level);
+      this.levelScene = buildLevelScene(level);
       this.spine.resetLevelActors();
       this.spine.preloadEnemies(level.enemies.map((e) => e.kind));
     }
@@ -182,13 +183,20 @@ export class Renderer {
     ctx.translate(this.offsetX, this.offsetY);
     ctx.scale(this.scale, this.scale);
 
-    // 1. Pre-rendered architectural 2.5D biome floor tilemap
-    if (this.floorCanvas) {
-      ctx.drawImage(this.floorCanvas, 0, 0);
+    // Drain queued enemy attack/skill animations into SpineManager
+    while (this.engine.pendingEnemyAnims.length > 0) {
+      const item = this.engine.pendingEnemyAnims.shift()!;
+      this.spine.triggerEnemyAnim(item.id, item.kind, item.phase);
     }
 
-    // 2. Floor decals: dampeners, null zones, hazards, objective portal, switch conduits
+    // 1. Pre-rendered Hades × Arknights 2.5D chamber + chasm canvas
+    if (this.levelScene) {
+      ctx.drawImage(this.levelScene.floorCanvas, -this.levelScene.margin, -this.levelScene.margin);
+    }
+
+    // 2. Floor decals: dampeners, null zones, enemy vision cones, hazards, objective portal, conduits
     this.drawDampeners(ctx);
+    this.drawEnemyVisionCones(ctx);
     this.drawNullZones(ctx);
     this.drawHazardZones(ctx);
     this.drawExitPortal(ctx);
@@ -198,7 +206,8 @@ export class Renderer {
     this.drawWaves(ctx);
     this.drawShockBursts(ctx);
 
-    // 4. 2.5D Extruded Walls, Originium Crystal Clusters, Prisms, Pylons & Blast Gates
+    // 4. Chunky 2.5D Extruded Walls, Props, Originium Crystal Clusters, Prisms, Pylons & Gates
+    this.drawMapProps(ctx);
     this.drawWalls25D(ctx);
     this.drawSwitches(ctx);
     this.drawPylons(ctx);
@@ -214,11 +223,13 @@ export class Renderer {
     this.drawSwordSlashes(ctx);
     this.drawEnemyProjectiles(ctx);
     this.drawParticles(ctx);
+    this.drawDynamicLighting(ctx);
     this.drawFloatingTexts(ctx);
 
     ctx.restore();
 
-    // 7. Live biome weather (snow / embers / golden Originium sparks)
+    // 7. Diagonal volumetric god-rays & live biome weather
+    this.drawVolumetricShafts(ctx, level.biome);
     this.drawWeather(ctx, level.biome, 0.78);
 
     // 8. Offscreen Objective arrow
@@ -359,22 +370,45 @@ export class Renderer {
             return;
           }
 
-          // Tactical status icon floating cleanly above Spine enemy head
-          if (e.stunTimer > 0 || e.deafTimer > 0 || e.state === 'chase' || e.state === 'alert') {
+          // Tactical status icon + melee windup flash + awareness ring
+          if (e.state === 'windup') {
+            ctx.save();
+            ctx.strokeStyle = '#fb7185';
+            ctx.fillStyle = 'rgba(225, 29, 72, 0.25)';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(e.pos.x, e.pos.y, e.radius + 18, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          if (e.awareness > 0.08 && !e.isBoss && e.stunTimer <= 0 && e.deafTimer <= 0) {
+            ctx.save();
+            const badgeY = e.pos.y - 82;
+            ctx.strokeStyle = e.awareness >= 1 ? '#ef4444' : '#f59e0b';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(e.pos.x, badgeY - 5, 11, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * Math.min(1, e.awareness));
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          if (e.stunTimer > 0 || e.deafTimer > 0 || e.state === 'chase' || e.state === 'investigate' || e.state === 'search' || e.state === 'windup' || e.state === 'alert') {
             ctx.save();
             ctx.font = '800 16px ui-monospace, SFMono-Regular, monospace';
             ctx.textAlign = 'center';
-            const badgeY = e.isBoss ? e.pos.y - 122 : e.pos.y - 84;
+            const badgeY = e.isBoss ? e.pos.y - 122 : e.pos.y - 82;
             if (e.stunTimer > 0) {
               ctx.fillStyle = '#fde047';
               ctx.fillText('⚡', e.pos.x, badgeY);
             } else if (e.deafTimer > 0) {
               ctx.fillStyle = '#c4b5fd';
               ctx.fillText('∅', e.pos.x, badgeY);
-            } else if (e.state === 'chase') {
+            } else if (e.state === 'chase' || e.state === 'windup') {
               ctx.fillStyle = '#ef4444';
               ctx.fillText('!', e.pos.x, badgeY);
-            } else if (e.state === 'alert') {
+            } else if (e.state === 'investigate' || e.state === 'search' || e.state === 'alert') {
               ctx.fillStyle = '#f59e0b';
               ctx.fillText('?', e.pos.x, badgeY);
             }
@@ -384,9 +418,8 @@ export class Renderer {
       });
     }
 
-    const moveSpeed = Math.hypot(this.engine.playerVel.x, this.engine.playerVel.y);
-    const isMoving = moveSpeed > 18;
-    const dirX = Math.cos(this.engine.playerFacing) >= -0.15 ? 1 : -1;
+    const isMoving = this.engine.actualMoveSpeed > 14;
+    const dirX = this.engine.playerFacingX;
     drawList.push({
       y: this.engine.playerPos.y,
       draw: () => {
@@ -454,9 +487,9 @@ export class Renderer {
           drawTalulahSprite(
             ctx,
             this.engine.playerPos,
-            this.engine.playerFacing,
+            dirX >= 0 ? 0 : Math.PI,
             t,
-            moveSpeed,
+            this.engine.actualMoveSpeed,
             this.engine.dashTimer > 0,
             this.engine.castAnimTimer,
             this.engine.castAnimPhase,
@@ -547,10 +580,200 @@ export class Renderer {
     }
   }
 
+  private drawEnemyVisionCones(ctx: CanvasRenderingContext2D): void {
+    for (const e of this.engine.enemies) {
+      if (e.hp <= 0 || e.isBoss || e.kind === 'resonator' || e.kind === 'drone') continue;
+      if (e.stunTimer > 0 || e.deafTimer > 0) continue;
+      if (e.kind === 'lurker' && !e.awake) continue;
+
+      const range = e.visionRange * this.engine.talentMods.detectRangeMult;
+      const half = e.visionHalfAngle;
+      const chasing = e.state === 'chase' || e.state === 'windup';
+      const alerting = e.state === 'investigate' || e.state === 'search' || e.awareness > 0.1;
+
+      const fill = chasing
+        ? 'rgba(239, 68, 68, 0.16)'
+        : alerting
+          ? `rgba(245, 158, 11, ${0.09 + e.awareness * 0.12})`
+          : 'rgba(253, 224, 71, 0.055)';
+      const stroke = chasing
+        ? 'rgba(248, 113, 113, 0.45)'
+        : alerting
+          ? 'rgba(251, 191, 36, 0.36)'
+          : 'rgba(253, 224, 71, 0.16)';
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(e.pos.x, e.pos.y);
+      ctx.arc(e.pos.x, e.pos.y, range, e.facing - half, e.facing + half);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+
+      // Subtle tactical last-known-position ping when searching
+      if ((e.state === 'search' || e.state === 'investigate') && e.lastKnownPos) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.42)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(e.lastKnownPos.x, e.lastKnownPos.y, 12, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawMapProps(ctx: CanvasRenderingContext2D): void {
+    const scene = this.levelScene;
+    if (!scene) return;
+    const t = this.engine.ambientTime;
+    const pal = BIOME_PALETTES[this.engine.level!.biome];
+
+    for (let i = 0; i < scene.props.length; i++) {
+      const p = scene.props[i];
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.scale(p.scale, p.scale);
+
+      if (p.kind === 'brazier') {
+        // Ornate iron fire-bowl pedestal with live animated layered flame tongues
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.beginPath();
+        ctx.ellipse(0, 6, 15, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1f232c';
+        ctx.strokeStyle = pal.wallTrim;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 12, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        const flameCol =
+          this.engine.level!.biome === 'tundra' || this.engine.level!.biome === 'glacier'
+            ? '#38bdf8'
+            : this.engine.level!.biome === 'citadel'
+              ? '#fb7185'
+              : '#f97316';
+        const flick = Math.sin(t * 14 + i * 1.9) * 3;
+        ctx.shadowColor = flameCol;
+        ctx.shadowBlur = 14;
+        ctx.fillStyle = flameCol;
+        ctx.beginPath();
+        ctx.moveTo(-7, -1);
+        ctx.quadraticCurveTo(-2, -18 + flick, 0, -24 + flick * 0.8);
+        ctx.quadraticCurveTo(3, -17 - flick * 0.5, 7, -1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#fffbeb';
+        ctx.beginPath();
+        ctx.moveTo(-3.5, -1);
+        ctx.lineTo(0, -13 + flick * 0.5);
+        ctx.lineTo(3.5, -1);
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.kind === 'banner') {
+        // Swaying crimson Reunion / Imperial banner hung along the north parapet
+        const sway = Math.sin(t * 2.4 + i) * 3.5;
+        ctx.fillStyle = '#27272a';
+        ctx.fillRect(-14, -18, 28, 4);
+        ctx.fillStyle = this.engine.level!.biome === 'tundra' || this.engine.level!.biome === 'glacier' ? '#1e3a5f' : '#9f1239';
+        ctx.beginPath();
+        ctx.moveTo(-10, -14);
+        ctx.lineTo(10, -14);
+        ctx.lineTo(10 + sway, 14);
+        ctx.lineTo(sway * 0.6, 4);
+        ctx.lineTo(-10 + sway, 14);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      } else if (p.kind === 'crate') {
+        ctx.rotate(p.angle);
+        ctx.fillStyle = 'rgba(0,0,0,0.42)';
+        ctx.fillRect(-12, -8, 28, 24);
+        ctx.fillStyle = pal.wallTop;
+        ctx.fillRect(-14, -12, 28, 22);
+        ctx.strokeStyle = pal.accent;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(-14, -12, 28, 22);
+        ctx.beginPath();
+        ctx.moveTo(-14, -12);
+        ctx.lineTo(14, 10);
+        ctx.stroke();
+      } else if (p.kind === 'vent') {
+        ctx.fillStyle = 'rgba(8,10,14,0.72)';
+        ctx.fillRect(-20, -10, 40, 20);
+        ctx.strokeStyle = pal.bevel;
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(-20, -10, 40, 20);
+        ctx.fillStyle = pal.accent;
+        for (let vx = -14; vx <= 14; vx += 7) {
+          ctx.fillRect(vx, -7, 3, 14);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawDynamicLighting(ctx: CanvasRenderingContext2D): void {
+    const scene = this.levelScene;
+    if (!scene) return;
+    const t = this.engine.ambientTime;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < scene.lights.length; i++) {
+      const l = scene.lights[i];
+      const f = 1 + Math.sin(t * 9.5 + l.phase) * l.flicker;
+      const r = l.radius * f;
+      const g = ctx.createRadialGradient(l.x, l.y, 4, l.x, l.y, r);
+      const a = Math.round(clamp(l.intensity * 255, 0, 255)).toString(16).padStart(2, '0');
+      g.addColorStop(0, `${l.color}${a}`);
+      g.addColorStop(0.45, `${l.color}1e`);
+      g.addColorStop(1, `${l.color}00`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(l.x, l.y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawVolumetricShafts(ctx: CanvasRenderingContext2D, biome: BiomeId): void {
+    const col =
+      biome === 'tundra' || biome === 'glacier'
+        ? 'rgba(186, 230, 253, 0.045)'
+        : biome === 'sarkaz'
+          ? 'rgba(249, 115, 22, 0.05)'
+          : biome === 'citadel'
+            ? 'rgba(253, 224, 71, 0.04)'
+            : 'rgba(245, 158, 11, 0.04)';
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 3; i++) {
+      const x = this.viewW * (0.14 + i * 0.34);
+      const drift = Math.sin(this.engine.ambientTime * 0.25 + i * 2) * 28;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(x + drift - 90, 0);
+      ctx.lineTo(x + drift + 90, 0);
+      ctx.lineTo(x + drift + 340, this.viewH);
+      ctx.lineTo(x + drift + 120, this.viewH);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   private drawWalls25D(ctx: CanvasRenderingContext2D): void {
     const level = this.engine.level!;
     const pal = BIOME_PALETTES[level.biome];
-    const H = 18; // 2.5D wall extrusion height
+    const H = 26; // Chunky Hades-style 2.5D wall extrusion height
 
     for (let i = 0; i < this.engine.walls.length; i++) {
       const w = this.engine.walls[i];
@@ -565,7 +788,7 @@ export class Renderer {
       ctx.lineCap = 'square';
 
       if (w.kind === 'solid') {
-        // Extruded vertical front wall face
+        // Chunky dark south-facing architectural wall body
         ctx.fillStyle = pal.wallFront;
         ctx.beginPath();
         ctx.moveTo(w.x1, w.y1);
@@ -575,36 +798,62 @@ export class Renderer {
         ctx.closePath();
         ctx.fill();
 
-        // Thick extruded concrete/steel body for horizontal & vertical segments
         ctx.strokeStyle = pal.wallFront;
-        ctx.lineWidth = 10;
+        ctx.lineWidth = 17;
         ctx.beginPath();
-        ctx.moveTo(w.x1, w.y1 - H * 0.45);
-        ctx.lineTo(w.x2, w.y2 - H * 0.45);
+        ctx.moveTo(w.x1, w.y1 - H * 0.42);
+        ctx.lineTo(w.x2, w.y2 - H * 0.42);
         ctx.stroke();
 
-        // Upper beveled cap ridge
+        // Vertical recessed ribs on horizontal walls
+        const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+        if (Math.abs(w.y2 - w.y1) < 8 && len > 64) {
+          ctx.strokeStyle = 'rgba(0,0,0,0.34)';
+          ctx.lineWidth = 3;
+          const steps = Math.floor(len / 48);
+          for (let s = 1; s < steps; s++) {
+            const tx = w.x1 + ((w.x2 - w.x1) * s) / steps;
+            ctx.beginPath();
+            ctx.moveTo(tx, w.y1 + 2);
+            ctx.lineTo(tx, w.y1 - H + 4);
+            ctx.stroke();
+          }
+        }
+
+        // Thick beveled top surface
         ctx.strokeStyle = pal.wallTop;
-        ctx.lineWidth = 8.5;
+        ctx.lineWidth = 15;
         ctx.beginPath();
         ctx.moveTo(w.x1, w.y1 - H);
         ctx.lineTo(w.x2, w.y2 - H);
         ctx.stroke();
 
-        // Snow/trim highlight + sonar wave rim flash
+        // Crisp highlight ridge along top edge
         ctx.strokeStyle = pal.wallCap;
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
-        ctx.moveTo(w.x1, w.y1 - H - 2.5);
-        ctx.lineTo(w.x2, w.y2 - H - 2.5);
+        ctx.moveTo(w.x1, w.y1 - H - 5.5);
+        ctx.lineTo(w.x2, w.y2 - H - 5.5);
         ctx.stroke();
 
-        if (glow > 0.32) {
+        // Corner bollards anchoring segment endpoints
+        ctx.fillStyle = pal.wallTop;
+        ctx.strokeStyle = pal.wallCap;
+        ctx.lineWidth = 1.4;
+        for (const pt of [
+          { x: w.x1, y: w.y1 - H },
+          { x: w.x2, y: w.y2 - H },
+        ]) {
+          ctx.fillRect(pt.x - 8, pt.y - 8, 16, 16);
+          ctx.strokeRect(pt.x - 8, pt.y - 8, 16, 16);
+        }
+
+        if (glow > 0.3) {
           ctx.shadowColor = pal.wallTrim;
-          ctx.shadowBlur = glow * 12;
+          ctx.shadowBlur = glow * 14;
           ctx.strokeStyle = pal.wallTrim;
-          ctx.globalAlpha = glow * 0.68;
-          ctx.lineWidth = 2.2;
+          ctx.globalAlpha = glow * 0.72;
+          ctx.lineWidth = 2.6;
           ctx.beginPath();
           ctx.moveTo(w.x1, w.y1);
           ctx.lineTo(w.x2, w.y2);

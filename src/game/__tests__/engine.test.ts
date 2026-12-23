@@ -1,17 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+  angleDiff,
   circleCircleIntersections,
   isWallActive,
+  moveCircleWithSubsteps,
   reflectPointAcrossSegment,
   segmentDistanceToPoint,
   segmentIntersectsSegment,
 } from '../geometry';
 import { createInterferenceState, processWaveInterference } from '../interference';
 import { CAMPAIGN_LEVELS } from '../levels';
+import { buildNavGrid, findPath } from '../pathfinding';
 import { computeRelicModifiers } from '../relics';
 import { generateEndlessFloor } from '../roguelike';
+import { MODEL_SPECS, type SpineModelKey } from '../SpineManager';
 import { CHARACTERS, STORY_SCENES, VOICE_BARKS, getLevelStoryId } from '../story';
 import {
   TALENT_TREE,
@@ -54,9 +59,20 @@ function makeEnemy(overrides: Partial<Enemy>): Enemy {
     pos: { x: 100, y: 100 },
     vel: { x: 0, y: 0 },
     facing: 0,
+    facingX: 1,
     radius: 13,
     state: 'patrol',
     targetPos: null,
+    lastKnownPos: null,
+    awareness: 0,
+    path: [],
+    pathTimer: 0,
+    searchTimer: 0,
+    attackWindup: 0,
+    stuckTimer: 0,
+    lastCheckPos: { x: 100, y: 100 },
+    visionRange: 225,
+    visionHalfAngle: 0.78,
     illumination: 0,
     stunTimer: 0,
     deafTimer: 0,
@@ -506,6 +522,94 @@ describe('anime art, BGM OST, story, and voice assets', () => {
         expect(fs.existsSync(p), `Missing Spine file: ${m}${ext}`).toBe(true);
         expect(fs.statSync(p).size).toBeGreaterThan(1_000);
       }
+    }
+  });
+});
+
+describe('facing, substepped collision, A* pathfinding, and Spine anim validation', () => {
+  it('prevents high-speed dash tunneling through thin walls', () => {
+    const wall: WallSegment = {
+      id: 'w1',
+      x1: 200,
+      y1: 20,
+      x2: 200,
+      y2: 400,
+      kind: 'solid',
+      illumination: 0,
+    };
+    const next = moveCircleWithSubsteps({ x: 180, y: 200 }, { x: 310, y: 200 }, 13, [wall], 600, 420);
+    expect(next.x).toBeLessThan(200);
+  });
+
+  it('routes around a wall via A* and opens path when a crystal breaks', () => {
+    const crystal: WallSegment = {
+      id: 'c1',
+      x1: 200,
+      y1: 24,
+      x2: 200,
+      y2: 240,
+      kind: 'crystal',
+      illumination: 0,
+      broken: false,
+    };
+    const gridBlocked = buildNavGrid(420, 320, [crystal], 14, 28);
+    const pAround = findPath(gridBlocked, { x: 80, y: 120 }, { x: 320, y: 120 }, [crystal]);
+    expect(pAround.length).toBeGreaterThan(1);
+    expect(pAround.some((pt) => pt.y > 235)).toBe(true);
+
+    crystal.broken = true;
+    const gridOpen = buildNavGrid(420, 320, [crystal], 14, 28);
+    const pDirect = findPath(gridOpen, { x: 80, y: 120 }, { x: 320, y: 120 }, [crystal]);
+    expect(pDirect.length).toBe(1);
+  });
+
+  it('computes shortest signed angleDiff cleanly for vision cones', () => {
+    expect(Math.abs(angleDiff(0, Math.PI * 1.9))).toBeCloseTo(Math.PI * 0.1, 3);
+    expect(Math.abs(angleDiff(Math.PI, 0))).toBeCloseTo(Math.PI, 3);
+  });
+
+  it('verifies all 9 MODEL_SPECS defaultFacing=1 and animation names exist in actual .skel binaries', () => {
+    const pubDir = path.resolve(process.cwd(), 'public');
+    const sandbox: Record<string, unknown> = {
+      console,
+      Math,
+      Float32Array,
+      Int32Array,
+      Uint8Array,
+      Uint16Array,
+      Int16Array,
+      Int8Array,
+      DataView,
+      ArrayBuffer,
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(fs.readFileSync(path.join(pubDir, 'vendor/spine-canvas.js'), 'utf8'), sandbox);
+    const spine = sandbox.spine as {
+      TextureAtlas: new (txt: string, fn: () => unknown) => unknown;
+      AtlasAttachmentLoader: new (a: unknown) => unknown;
+      SkeletonBinary: new (l: unknown) => { readSkeletonData: (b: Uint8Array) => { animations: Array<{ name: string }> } };
+    };
+
+    for (const key of Object.keys(MODEL_SPECS) as SpineModelKey[]) {
+      const spec = MODEL_SPECS[key];
+      expect(spec.defaultFacing, `${key} defaultFacing`).toBe(1);
+      const base = path.join(pubDir, spec.dir.replace(/^\.\//, ''), spec.baseName);
+      const atlasText = fs.readFileSync(`${base}.atlas`, 'utf8');
+      const atlas = new spine.TextureAtlas(atlasText, () => ({
+        setFilters() {},
+        setWraps() {},
+        getImage() {
+          return { width: 1024, height: 1024 };
+        },
+      }));
+      const data = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas)).readSkeletonData(
+        new Uint8Array(fs.readFileSync(`${base}.skel`)),
+      );
+      const names = new Set(data.animations.map((a) => a.name));
+      expect(spec.idleAnims.some((n) => names.has(n)), `${key} idleAnims missing`).toBe(true);
+      expect(spec.moveAnims.some((n) => names.has(n)), `${key} moveAnims missing`).toBe(true);
+      expect(spec.attackAnims.some((n) => names.has(n)), `${key} attackAnims missing`).toBe(true);
+      expect(spec.skillAnims.some((n) => names.has(n)), `${key} skillAnims missing`).toBe(true);
     }
   });
 });

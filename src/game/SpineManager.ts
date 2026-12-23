@@ -64,6 +64,7 @@ interface ModelSpec {
   dir: string;
   baseName: string;
   scale: number;
+  defaultFacing: 1 | -1;
   lazy?: boolean;
   idleAnims: string[];
   moveAnims: string[];
@@ -80,44 +81,49 @@ export const MODEL_SPECS: Record<SpineModelKey, ModelSpec> = {
     dir: './assets/spine/talulah',
     baseName: 'enemy_1503_talula',
     scale: 0.21,
-    idleAnims: ['Idle1', 'Idle', 'Default'],
-    moveAnims: ['Move1', 'Move_Loop', 'Move'],
-    attackAnims: ['Attack_11', 'Attack_21', 'Attack'],
-    skillAnims: ['Skill_11', 'Skill_21', 'Attack_21'],
+    defaultFacing: 1,
+    idleAnims: ['Idle', 'Default'],
+    moveAnims: ['Move', 'Idle'],
+    attackAnims: ['Attack_1', 'Attack_2'],
+    skillAnims: ['Skill_1', 'Skill_2'],
   },
   stalker: {
     dir: './assets/spine/stalker',
     baseName: 'enemy_10124_uashld',
     scale: 0.22,
+    defaultFacing: 1,
     idleAnims: ['Idle', 'Default'],
-    moveAnims: ['Move_Loop', 'Move'],
-    attackAnims: ['Attack_A', 'Attack_B', 'Attack'],
-    skillAnims: ['Attack_B', 'Attack_A', 'Attack'],
+    moveAnims: ['Move_Loop', 'Move_Begin', 'Move'],
+    attackAnims: ['Attack_A', 'Attack_B'],
+    skillAnims: ['Attack_B', 'Attack_A'],
   },
   resonator: {
     dir: './assets/spine/resonator',
     baseName: 'enemy_1110_uamord',
     scale: 0.22,
+    defaultFacing: 1,
     idleAnims: ['Idle', 'Default'],
-    moveAnims: ['Move_Loop', 'Move'],
-    attackAnims: ['Attack', 'Skill'],
-    skillAnims: ['Attack', 'Skill'],
+    moveAnims: ['Move_Loop', 'Move_Begin', 'Move'],
+    attackAnims: ['Attack'],
+    skillAnims: ['Attack'],
   },
   lurker: {
     dir: './assets/spine/lurker',
     baseName: 'enemy_1115_embald',
     scale: 0.22,
+    defaultFacing: 1,
     idleAnims: ['Idle', 'Default'],
-    moveAnims: ['Move', 'Move_Loop'],
-    attackAnims: ['Skill', 'Attack'],
-    skillAnims: ['Skill', 'Attack'],
+    moveAnims: ['Move'],
+    attackAnims: ['Skill'],
+    skillAnims: ['Skill'],
   },
   hound: {
     dir: './assets/spine/hound',
     baseName: 'enemy_1108_uterer',
     scale: 0.22,
+    defaultFacing: 1,
     idleAnims: ['Idle', 'Default'],
-    moveAnims: ['Move_Loop', 'Move'],
+    moveAnims: ['Move_Loop', 'Move_Begin', 'Move'],
     attackAnims: ['Attack'],
     skillAnims: ['Attack'],
   },
@@ -125,6 +131,7 @@ export const MODEL_SPECS: Record<SpineModelKey, ModelSpec> = {
     dir: './assets/spine/sniper',
     baseName: 'enemy_1109_uabone',
     scale: 0.22,
+    defaultFacing: 1,
     idleAnims: ['Idle', 'Default'],
     moveAnims: ['Move_Loop', 'Move'],
     attackAnims: ['Attack'],
@@ -134,8 +141,9 @@ export const MODEL_SPECS: Record<SpineModelKey, ModelSpec> = {
     dir: './assets/spine/drone',
     baseName: 'enemy_1112_emppnt',
     scale: 0.23,
+    defaultFacing: 1,
     idleAnims: ['Idle', 'Default'],
-    moveAnims: ['Move', 'Move_Loop'],
+    moveAnims: ['Move', 'Move_Start'],
     attackAnims: ['Attack'],
     skillAnims: ['Attack'],
   },
@@ -143,28 +151,30 @@ export const MODEL_SPECS: Record<SpineModelKey, ModelSpec> = {
     dir: './assets/spine/boss_patriot',
     baseName: 'enemy_1506_patrt',
     scale: 0.29,
+    defaultFacing: 1,
     lazy: true,
-    idleAnims: ['Idle_1', 'Idle'],
-    moveAnims: ['Move_1', 'Move'],
-    attackAnims: ['Attack_1', 'Attack'],
+    idleAnims: ['Idle_1', 'Idle_2'],
+    moveAnims: ['Move_1', 'Move_2'],
+    attackAnims: ['Attack_1', 'Attack_2'],
     skillAnims: ['Skill', 'Attack_1'],
-    idleAnimsP2: ['Idle_2', 'Idle_1', 'Idle'],
-    moveAnimsP2: ['Move_2', 'Move_1', 'Move'],
-    attackAnimsP2: ['Attack_2', 'Attack_1', 'Attack'],
+    idleAnimsP2: ['Idle_2', 'Idle_1'],
+    moveAnimsP2: ['Move_2', 'Move_1'],
+    attackAnimsP2: ['Attack_2', 'Attack_1'],
     skillAnimsP2: ['Skill', 'Attack_2'],
   },
   boss_snake: {
     dir: './assets/spine/boss_snake',
     baseName: 'enemy_1515_bsnake',
     scale: 0.27,
+    defaultFacing: 1,
     lazy: true,
-    idleAnims: ['Idle_A', 'Idle'],
-    moveAnims: ['Move_A', 'Move'],
-    attackAnims: ['Attack_A', 'Attack'],
+    idleAnims: ['Idle_A', 'Idle_B'],
+    moveAnims: ['Move_A', 'Move_B'],
+    attackAnims: ['Attack_A', 'Attack_B'],
     skillAnims: ['Skill_1_A', 'Skill_2_A', 'Skill_3'],
-    idleAnimsP2: ['Idle_B', 'Idle_A', 'Idle'],
-    moveAnimsP2: ['Move_B', 'Move_A', 'Move'],
-    attackAnimsP2: ['Attack_B', 'Attack_A', 'Attack'],
+    idleAnimsP2: ['Idle_B', 'Idle_A'],
+    moveAnimsP2: ['Move_B', 'Move_A'],
+    attackAnimsP2: ['Attack_B', 'Attack_A'],
     skillAnimsP2: ['Skill_2_B', 'Skill_3', 'Skill_1_B'],
   },
 };
@@ -475,7 +485,7 @@ export class SpineManager {
     }
 
     const moving = Math.hypot(enemy.vel.x, enemy.vel.y) > 8;
-    const dirX = Math.cos(enemy.facing) >= 0 ? 1 : -1;
+    const dirX = enemy.facingX;
 
     // Resonator / Boss casting animation trigger when pulseTimer resets
     if (enemy.kind === 'resonator' || enemy.kind === 'boss_snake' || enemy.kind === 'boss_patriot') {
@@ -523,8 +533,8 @@ export class SpineManager {
     const s = actor.model.spec.scale;
     actor.skeleton.x = 0;
     actor.skeleton.y = 0;
-    // Official Arknights Spine combat models face LEFT by default -> negate dirX so dirX=+1 faces RIGHT
-    actor.skeleton.scaleX = -dirX;
+    // Verified via bone inspection: all 9 official Arknights Spine models face RIGHT (+X) by default
+    actor.skeleton.scaleX = dirX * (actor.model.spec.defaultFacing ?? 1);
     actor.skeleton.scaleY = 1;
     actor.skeleton.updateWorldTransform();
 

@@ -223,6 +223,7 @@ export class InputController {
     this.mousePosScreen = { x: e.clientX, y: e.clientY };
 
     if (e.pointerType === 'touch') {
+      this.engine.aimCursorWorld = null;
       const halfW = window.innerWidth * 0.5;
       if (e.clientX < halfW && this.joyTouchId === null) {
         this.joyTouchId = e.pointerId;
@@ -250,6 +251,10 @@ export class InputController {
 
   private handlePointerMove = (e: PointerEvent): void => {
     this.mousePosScreen = { x: e.clientX, y: e.clientY };
+
+    if (e.pointerType !== 'touch') {
+      this.engine.aimCursorWorld = this.renderer.screenToWorld(e.clientX, e.clientY);
+    }
 
     if (e.pointerType === 'touch') {
       if (e.pointerId === this.joyTouchId) {
