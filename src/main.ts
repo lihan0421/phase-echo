@@ -6,6 +6,13 @@ import { CAMPAIGN_LEVELS } from './game/levels';
 import { RELIC_MAP, pickRelicChoices } from './game/relics';
 import { Renderer } from './game/Renderer';
 import { generateEndlessFloor } from './game/roguelike';
+import {
+  CHARACTERS,
+  STORY_SCENES,
+  VOICE_BARKS,
+  getLevelStoryId,
+  type StoryScene,
+} from './game/story';
 import type { LevelDef, RelicDef, RelicId, RunStats, SaveData, Vec2 } from './game/types';
 import {
   formatTime,
@@ -14,13 +21,23 @@ import {
   recordCampaignComplete,
   recordEndlessFloor,
 } from './ui/storage';
+import { StoryPlayer } from './ui/StoryPlayer';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const uiRoot = document.getElementById('ui-root') as HTMLDivElement;
 
+// Mount full-bleed anime key visual backdrop behind canvas for menu screens
+const menuBackdrop = document.createElement('div');
+menuBackdrop.className = 'menu-backdrop';
+menuBackdrop.id = 'menu-backdrop';
+menuBackdrop.style.backgroundImage = "url('./assets/art/title-kv.webp')";
+const appEl = document.getElementById('app') as HTMLDivElement;
+appEl.insertBefore(menuBackdrop, canvas);
+
 const sound = new SoundEngine();
 let save: SaveData = loadSave();
 sound.setMuted(save.muted);
+sound.setVolumes(save.bgmVolume, save.voiceVolume, save.sfxVolume);
 
 let currentLevelIndex = 0;
 let endlessFloor = 1;
@@ -29,8 +46,11 @@ let relicChoices: RelicDef[] = [];
 let lastStats: RunStats | null = null;
 let lastLevel: LevelDef | null = null;
 let hudSnapshot: HudSnapshot | null = null;
+let storyPlayer: StoryPlayer | null = null;
+let pendingAfterStory: (() => void) | null = null;
+let commsTimeout: number | null = null;
 
-// Virtual joystick live DOM refs (updated at 60fps without re-rendering UI)
+// Virtual joystick live DOM refs
 let joyActive = false;
 let joyOrigin: Vec2 = { x: 0, y: 0 };
 let joyCurrent: Vec2 = { x: 0, y: 0 };
@@ -42,6 +62,37 @@ function isTouchDevice(): boolean {
   if (save.touchMode === 'on') return true;
   if (save.touchMode === 'off') return false;
   return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+}
+
+function showCommsBark(barkId: string): void {
+  const bark = VOICE_BARKS[barkId];
+  if (!bark) return;
+  const started = sound.playVoice(bark.id, true);
+  if (!started) return;
+
+  const existing = document.getElementById('comms-toast');
+  if (existing) existing.remove();
+  if (commsTimeout !== null) window.clearTimeout(commsTimeout);
+
+  const ch = CHARACTERS[bark.speaker];
+  const el = document.createElement('div');
+  el.id = 'comms-toast';
+  el.className = 'comms-toast';
+  el.style.setProperty('--comms-color', ch.accent);
+  el.innerHTML = `
+    ${ch.portrait ? `<img class="comms-avatar" src="${ch.portrait}" alt="${ch.name}" />` : ''}
+    <div class="comms-body">
+      <div class="comms-head">
+        <span>${ch.name}</span>
+        <span class="comms-bars"><span></span><span></span><span></span></span>
+      </div>
+      <div class="comms-text">${bark.text}</div>
+    </div>
+  `;
+  uiRoot.appendChild(el);
+  commsTimeout = window.setTimeout(() => {
+    el.remove();
+  }, 3000);
 }
 
 const engine = new GameEngine(sound, {
@@ -56,11 +107,15 @@ const engine = new GameEngine(sound, {
     lastLevel = level;
     save = recordCampaignComplete(save, level.id, level.index, stats);
     if (level.index >= CAMPAIGN_LEVELS.length) {
-      engine.setScreen('campaign_clear');
+      playStoryScene('story_ending', () => {
+        engine.setScreen('campaign_clear');
+        sound.playBgm('title');
+        renderUI();
+      });
     } else {
       engine.setScreen('level_complete');
+      renderUI();
     }
-    renderUI();
   },
   onEndlessFloorClear: (stats, floorNumber) => {
     lastStats = stats;
@@ -79,6 +134,11 @@ const engine = new GameEngine(sound, {
     engine.setScreen('game_over');
     renderUI();
   },
+  onVoiceBark: (barkId) => {
+    if (engine.screen === 'playing') {
+      showCommsBark(barkId);
+    }
+  },
 });
 
 const renderer = new Renderer(canvas, engine);
@@ -86,6 +146,7 @@ const renderer = new Renderer(canvas, engine);
 const input = new InputController(canvas, engine, renderer, {
   onFirstGesture: () => {
     sound.unlock();
+    syncBgmForScreen();
   },
   onQuickRestart: () => {
     retryCurrent();
@@ -97,6 +158,8 @@ const input = new InputController(canvas, engine, renderer, {
       retryCurrent();
     } else if (engine.screen === 'campaign_clear') {
       startEndlessRun();
+    } else if (engine.screen === 'story') {
+      storyPlayer?.advance();
     }
   },
 });
@@ -108,6 +171,16 @@ input.setJoystickListener((active, origin, current, sneaking) => {
   joySneak = sneaking;
   syncJoystickDom();
 });
+
+function syncBgmForScreen(): void {
+  const s = engine.screen;
+  if (s === 'menu' || s === 'level_select' || s === 'guide' || s === 'story_archive' || s === 'campaign_clear') {
+    sound.playBgm('title');
+  } else if (s === 'playing' || s === 'paused' || s === 'relic_select') {
+    const isClimax = engine.mode === 'endless' || (engine.level && engine.level.index >= 11);
+    sound.playBgm(isClimax ? 'climax' : 'stealth');
+  }
+}
 
 function syncJoystickDom(): void {
   if (!joyBaseEl || !joyKnobEl) return;
@@ -125,21 +198,76 @@ function syncJoystickDom(): void {
   joyKnobEl.style.top = `${joyCurrent.y}px`;
 }
 
-function startCampaignLevel(idx: number): void {
+function playStoryScene(sceneId: string, onDone: () => void): void {
+  const scene = STORY_SCENES[sceneId];
+  if (!scene) {
+    onDone();
+    return;
+  }
   sound.unlock();
+  save.seenStories[sceneId] = true;
+  persistSave(save);
+  pendingAfterStory = onDone;
+  engine.setScreen('story');
+  menuBackdrop.style.display = 'none';
+  sound.playBgm(scene.bgm);
+
+  storyPlayer?.destroy();
+  storyPlayer = new StoryPlayer(uiRoot, {
+    onVoice: (voiceId) => {
+      sound.playVoice(voiceId, false);
+    },
+    onStopVoice: () => {
+      sound.stopVoice();
+    },
+    onComplete: (_s: StoryScene) => {
+      const next = pendingAfterStory;
+      pendingAfterStory = null;
+      storyPlayer = null;
+      next?.();
+    },
+  });
+  storyPlayer.start(scene);
+}
+
+function enterCampaignLevelImmediate(idx: number): void {
   currentLevelIndex = Math.max(0, Math.min(CAMPAIGN_LEVELS.length - 1, idx));
   const lvl = CAMPAIGN_LEVELS[currentLevelIndex];
   engine.loadLevel(lvl, 'campaign', [], false);
+  sound.playBgm(lvl.index >= 11 ? 'climax' : 'stealth');
+  renderUI();
+}
+
+function startCampaignLevel(idx: number, forceStory = false): void {
+  sound.unlock();
+  sound.playUiClick();
+  const clamped = Math.max(0, Math.min(CAMPAIGN_LEVELS.length - 1, idx));
+  const lvl = CAMPAIGN_LEVELS[clamped];
+  const storyId = getLevelStoryId(lvl.index);
+  if (storyId && (forceStory || !save.seenStories[storyId])) {
+    playStoryScene(storyId, () => enterCampaignLevelImmediate(clamped));
+  } else {
+    enterCampaignLevelImmediate(clamped);
+  }
+}
+
+function enterEndlessFloorOne(): void {
+  endlessFloor = 1;
+  endlessRelics = [];
+  const lvl = generateEndlessFloor(endlessFloor);
+  engine.loadLevel(lvl, 'endless', endlessRelics, false);
+  sound.playBgm('climax');
   renderUI();
 }
 
 function startEndlessRun(): void {
   sound.unlock();
-  endlessFloor = 1;
-  endlessRelics = [];
-  const lvl = generateEndlessFloor(endlessFloor);
-  engine.loadLevel(lvl, 'endless', endlessRelics, false);
-  renderUI();
+  sound.playUiClick();
+  if (!save.seenStories['story_endless']) {
+    playStoryScene('story_endless', enterEndlessFloorOne);
+  } else {
+    enterEndlessFloorOne();
+  }
 }
 
 function continueEndlessNextFloor(chosenRelic: RelicId): void {
@@ -151,15 +279,17 @@ function continueEndlessNextFloor(chosenRelic: RelicId): void {
   endlessFloor++;
   const lvl = generateEndlessFloor(endlessFloor);
   engine.loadLevel(lvl, 'endless', endlessRelics, true);
+  sound.playBgm('climax');
   renderUI();
 }
 
 function retryCurrent(): void {
   sound.unlock();
+  sound.playUiClick();
   if (engine.mode === 'endless') {
-    startEndlessRun();
+    enterEndlessFloorOne();
   } else {
-    startCampaignLevel(currentLevelIndex);
+    enterCampaignLevelImmediate(currentLevelIndex);
   }
 }
 
@@ -179,7 +309,9 @@ function updatePlayingHud(snap: HudSnapshot): void {
   const levelChip = document.getElementById('hud-level-name');
   if (levelChip) {
     levelChip.textContent =
-      snap.mode === 'endless' ? `B${snap.stats.floorNumber} · ${snap.levelName}` : `${snap.levelIndex}/12 · ${snap.levelName}`;
+      snap.mode === 'endless'
+        ? `B${snap.stats.floorNumber} · ${snap.levelName}`
+        : `${snap.levelIndex}/12 · ${snap.levelName}`;
   }
 
   const beaconChip = document.getElementById('hud-beacon-chip');
@@ -212,31 +344,47 @@ function updatePlayingHud(snap: HudSnapshot): void {
   const phaseToggleBtn = document.getElementById('touch-phase-toggle');
   if (phaseToggleBtn) {
     phaseToggleBtn.textContent = snap.beaconPhase === 1 ? '+' : '−';
-    phaseToggleBtn.style.borderColor = snap.beaconPhase === 1 ? 'rgba(56,189,248,0.8)' : 'rgba(244,63,94,0.8)';
+    phaseToggleBtn.style.borderColor =
+      snap.beaconPhase === 1 ? 'rgba(56,189,248,0.8)' : 'rgba(244,63,94,0.8)';
     phaseToggleBtn.style.color = snap.beaconPhase === 1 ? '#7dd3fc' : '#fda4af';
   }
 }
 
 function renderUI(): void {
+  if (storyPlayer && engine.screen !== 'story') {
+    storyPlayer.destroy();
+    storyPlayer = null;
+  }
+
   joyBaseEl = null;
   joyKnobEl = null;
 
   const s = engine.screen;
   const completedCount = Object.values(save.levelProgress).filter((p) => p.completed).length;
 
+  // Show full-bleed anime key visual backdrop on menu screens
+  menuBackdrop.style.display =
+    s === 'menu' || s === 'level_select' || s === 'guide' || s === 'story_archive'
+      ? 'block'
+      : 'none';
+
   if (s === 'menu') {
     uiRoot.innerHTML = `
       <div class="overlay">
-        <div class="menu-hero">
-          <div class="brand-eyebrow">ACOUSTIC STEALTH · ROGUELIKE</div>
+        <div class="menu-hero-left">
+          <div class="brand-eyebrow">ACOUSTIC STEALTH · ANIME SCI-FI · ROGUELIKE</div>
           <h1 class="brand-title">PhaseEcho</h1>
-          <div class="brand-sub">干 涉 声 呐</div>
-          <div class="menu-actions">
-            <button class="btn primary" id="btn-campaign">▶ 主线战役 · 12 关</button>
+          <div class="brand-sub">干 涉 声 呐 · 塞 壬 海 盆 档 案</div>
+          <p class="menu-tagline">在光线彻底熄灭的万米深渊，少女潜航员汐音与导航 AI 凛，以正反相声波干涉打破寂静，追寻零号回声的真相。</p>
+          <div class="menu-actions-left">
+            <button class="btn primary" id="btn-campaign">▶ 主线战役 · 12 章</button>
             <button class="btn endless" id="btn-endless">∞ 无尽回声 · Roguelike</button>
-            <button class="btn ghost" id="btn-guide">◎ 干涉图鉴与操作</button>
+            <div class="menu-secondary-row">
+              <button class="btn ghost" id="btn-story-archive">📖 剧情回放</button>
+              <button class="btn ghost" id="btn-guide">◎ 干涉图鉴</button>
+            </div>
           </div>
-          <div class="menu-stats">
+          <div class="menu-stats" style="justify-content:flex-start;">
             <span>主线 <strong>${completedCount}/12</strong></span>
             <span>深渊纪录 <strong>B${save.endlessBestFloor}</strong></span>
             <span>累计干涉 <strong>${save.totalInterferences}</strong></span>
@@ -246,12 +394,23 @@ function renderUI(): void {
     `;
     document.getElementById('btn-campaign')?.addEventListener('click', () => {
       sound.unlock();
+      sound.playUiClick();
+      sound.playBgm('title');
       engine.setScreen('level_select');
       renderUI();
     });
     document.getElementById('btn-endless')?.addEventListener('click', startEndlessRun);
+    document.getElementById('btn-story-archive')?.addEventListener('click', () => {
+      sound.unlock();
+      sound.playUiClick();
+      sound.playBgm('title');
+      engine.setScreen('story_archive');
+      renderUI();
+    });
     document.getElementById('btn-guide')?.addEventListener('click', () => {
       sound.unlock();
+      sound.playUiClick();
+      sound.playBgm('title');
       engine.setScreen('guide');
       renderUI();
     });
@@ -264,24 +423,31 @@ function renderUI(): void {
       const unlocked = lvl.index <= save.unlockedLevel;
       const done = Boolean(prog?.completed);
       return `
-        <button class="level-card ${done ? 'done' : ''}" data-idx="${idx}" ${unlocked ? '' : 'disabled'}>
-          <div class="level-num">
-            <span>L${String(lvl.index).padStart(2, '0')}</span>
-            <span>${done ? '★' : unlocked ? '○' : '🔒'}</span>
-          </div>
-          <div class="level-name">${lvl.name}</div>
-          <div class="level-meta">${prog?.bestTime != null ? formatTime(prog.bestTime) : lvl.subtitle}</div>
-        </button>
+        <div class="level-card-wrap">
+          <button class="level-card ${done ? 'done' : ''}" data-idx="${idx}" ${unlocked ? '' : 'disabled'}>
+            <div class="level-num">
+              <span>CH.${String(lvl.index).padStart(2, '0')}</span>
+              <span>${done ? '★' : unlocked ? '○' : '🔒'}</span>
+            </div>
+            <div class="level-name">${lvl.name}</div>
+            <div class="level-meta">${prog?.bestTime != null ? formatTime(prog.bestTime) : lvl.subtitle}</div>
+          </button>
+          ${
+            unlocked
+              ? `<button class="story-mini-btn" data-story-idx="${idx}">📖 剧情回放</button>`
+              : ''
+          }
+        </div>
       `;
     }).join('');
 
     uiRoot.innerHTML = `
-      <div class="overlay dim">
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-abyss.webp')">
         <div class="glass-panel wide">
           <div class="panel-header">
             <div>
-              <div class="panel-sub">CAMPAIGN · 12 SECTORS</div>
-              <h2 class="panel-title">主线战役</h2>
+              <div class="panel-sub">CAMPAIGN · 12 CHAPTERS</div>
+              <h2 class="panel-title">主线战役 · 塞壬海盆</h2>
             </div>
             <button class="btn sm ghost" id="btn-back">← 返回</button>
           </div>
@@ -290,13 +456,79 @@ function renderUI(): void {
       </div>
     `;
     document.getElementById('btn-back')?.addEventListener('click', () => {
+      sound.playUiClick();
       engine.setScreen('menu');
       renderUI();
     });
     uiRoot.querySelectorAll<HTMLButtonElement>('.level-card').forEach((el) => {
       el.addEventListener('click', () => {
         const idx = Number(el.dataset.idx);
-        startCampaignLevel(idx);
+        startCampaignLevel(idx, false);
+      });
+    });
+    uiRoot.querySelectorAll<HTMLButtonElement>('.story-mini-btn').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = Number(el.dataset.storyIdx);
+        const storyId = getLevelStoryId(idx + 1);
+        if (storyId) {
+          playStoryScene(storyId, () => {
+            engine.setScreen('level_select');
+            sound.playBgm('title');
+            renderUI();
+          });
+        }
+      });
+    });
+    return;
+  }
+
+  if (s === 'story_archive') {
+    const entries = Object.values(STORY_SCENES);
+    const cards = entries
+      .map(
+        (sc) => `
+        <button class="level-card ${save.seenStories[sc.id] ? 'done' : ''}" data-scene="${sc.id}">
+          <div class="level-num">
+            <span>${save.seenStories[sc.id] ? 'PLAYED' : 'NEW'}</span>
+            <span>▶</span>
+          </div>
+          <div class="level-name">${sc.title}</div>
+          <div class="level-meta">${sc.lines.length} 句配音对白</div>
+        </button>
+      `,
+      )
+      .join('');
+
+    uiRoot.innerHTML = `
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-abyss.webp')">
+        <div class="glass-panel wide">
+          <div class="panel-header">
+            <div>
+              <div class="panel-sub">VOICE &amp; STORY ARCHIVE</div>
+              <h2 class="panel-title">剧情回放档案</h2>
+            </div>
+            <button class="btn sm ghost" id="btn-back">← 返回</button>
+          </div>
+          <div class="level-grid">${cards}</div>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-back')?.addEventListener('click', () => {
+      sound.playUiClick();
+      engine.setScreen('menu');
+      renderUI();
+    });
+    uiRoot.querySelectorAll<HTMLButtonElement>('.level-card').forEach((el) => {
+      el.addEventListener('click', () => {
+        const sid = el.dataset.scene;
+        if (sid) {
+          playStoryScene(sid, () => {
+            engine.setScreen('story_archive');
+            sound.playBgm('title');
+            renderUI();
+          });
+        }
       });
     });
     return;
@@ -304,7 +536,7 @@ function renderUI(): void {
 
   if (s === 'guide') {
     uiRoot.innerHTML = `
-      <div class="overlay dim">
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-abyss.webp')">
         <div class="glass-panel wide">
           <div class="panel-header">
             <div>
@@ -360,6 +592,7 @@ function renderUI(): void {
       </div>
     `;
     document.getElementById('btn-back')?.addEventListener('click', () => {
+      sound.playUiClick();
       engine.setScreen('menu');
       renderUI();
     });
@@ -498,20 +731,53 @@ function renderUI(): void {
     const touchLabel = save.touchMode === 'auto' ? '自动' : save.touchMode === 'on' ? '始终开启' : '隐藏';
     uiRoot.innerHTML = `
       <div class="overlay dim">
-        <div class="glass-panel" style="max-width:380px;text-align:center;">
-          <div class="panel-sub">PAUSED</div>
+        <div class="glass-panel" style="max-width:400px;text-align:center;">
+          <div class="panel-sub">PAUSED · AUDIO MIXER</div>
           <h2 class="panel-title" style="margin-top:4px;">已暂停</h2>
-          <div class="btn-row" style="flex-direction:column;">
+          <div class="slider-group">
+            <label class="slider-row">
+              <span>配乐 BGM</span>
+              <input type="range" id="vol-bgm" min="0" max="100" value="${Math.round(save.bgmVolume * 100)}" />
+              <span class="val" id="val-bgm">${Math.round(save.bgmVolume * 100)}%</span>
+            </label>
+            <label class="slider-row">
+              <span>配音 VOICE</span>
+              <input type="range" id="vol-voice" min="0" max="100" value="${Math.round(save.voiceVolume * 100)}" />
+              <span class="val" id="val-voice">${Math.round(save.voiceVolume * 100)}%</span>
+            </label>
+            <label class="slider-row">
+              <span>音效 SFX</span>
+              <input type="range" id="vol-sfx" min="0" max="100" value="${Math.round(save.sfxVolume * 100)}" />
+              <span class="val" id="val-sfx">${Math.round(save.sfxVolume * 100)}%</span>
+            </label>
+          </div>
+          <div class="btn-row" style="flex-direction:column;margin-top:12px;">
             <button class="btn primary" id="btn-resume">继续游戏</button>
             <button class="btn" id="btn-restart">重新开始本关</button>
             <button class="btn ghost" id="btn-touch-mode">触控摇杆：${touchLabel}</button>
-            <button class="btn ghost" id="btn-mute">${save.muted ? '🔇 音效已关' : '🔊 音效已开'}</button>
+            <button class="btn ghost" id="btn-mute">${save.muted ? '🔇 总静音已开' : '🔊 声音正常'}</button>
             <button class="btn ghost" id="btn-menu">返回主菜单</button>
           </div>
         </div>
       </div>
     `;
+
+    const bindVol = (id: string, valId: string, key: 'bgmVolume' | 'voiceVolume' | 'sfxVolume') => {
+      document.getElementById(id)?.addEventListener('input', (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        save[key] = v / 100;
+        const lbl = document.getElementById(valId);
+        if (lbl) lbl.textContent = `${v}%`;
+        sound.setVolumes(save.bgmVolume, save.voiceVolume, save.sfxVolume);
+        persistSave(save);
+      });
+    };
+    bindVol('vol-bgm', 'val-bgm', 'bgmVolume');
+    bindVol('vol-voice', 'val-voice', 'voiceVolume');
+    bindVol('vol-sfx', 'val-sfx', 'sfxVolume');
+
     document.getElementById('btn-resume')?.addEventListener('click', () => {
+      sound.playUiClick();
       engine.togglePause();
       renderUI();
     });
@@ -523,6 +789,8 @@ function renderUI(): void {
     });
     document.getElementById('btn-mute')?.addEventListener('click', toggleMute);
     document.getElementById('btn-menu')?.addEventListener('click', () => {
+      sound.playUiClick();
+      sound.playBgm('title');
       engine.setScreen('menu');
       renderUI();
     });
@@ -567,9 +835,9 @@ function renderUI(): void {
     uiRoot.innerHTML = `
       <div class="overlay dim">
         <div class="glass-panel" style="max-width:440px;text-align:center;">
-          <div class="panel-sub">${isClear ? 'ALL 12 SECTORS CLEARED' : 'SECTOR CLEARED'}</div>
+          <div class="panel-sub">${isClear ? 'ALL 12 CHAPTERS CLEARED' : 'SECTOR CLEARED'}</div>
           <h2 class="panel-title" style="margin-top:4px;color:var(--gold);">
-            ${isClear ? '深渊通关！' : `${lastLevel?.name ?? '关卡'} 完成`}
+            ${isClear ? '金色和弦 · 终章通关！' : `${lastLevel?.name ?? '关卡'} 完成`}
           </h2>
           <div class="stat-grid">
             <div class="stat-box">
@@ -589,7 +857,7 @@ function renderUI(): void {
             ${
               isClear
                 ? '<button class="btn endless" id="btn-endless-now">∞ 挑战无尽回声</button>'
-                : '<button class="btn gold" id="btn-next">下一关 →</button>'
+                : '<button class="btn gold" id="btn-next">下一章 →</button>'
             }
             <button class="btn ghost" id="btn-retry">重玩本关</button>
             <button class="btn ghost" id="btn-menu">主菜单</button>
@@ -598,11 +866,13 @@ function renderUI(): void {
       </div>
     `;
     document.getElementById('btn-next')?.addEventListener('click', () => {
-      startCampaignLevel(currentLevelIndex + 1);
+      startCampaignLevel(currentLevelIndex + 1, false);
     });
     document.getElementById('btn-endless-now')?.addEventListener('click', startEndlessRun);
     document.getElementById('btn-retry')?.addEventListener('click', retryCurrent);
     document.getElementById('btn-menu')?.addEventListener('click', () => {
+      sound.playUiClick();
+      sound.playBgm('title');
       engine.setScreen('menu');
       renderUI();
     });
@@ -640,6 +910,8 @@ function renderUI(): void {
     `;
     document.getElementById('btn-retry')?.addEventListener('click', retryCurrent);
     document.getElementById('btn-menu')?.addEventListener('click', () => {
+      sound.playUiClick();
+      sound.playBgm('title');
       engine.setScreen('menu');
       renderUI();
     });

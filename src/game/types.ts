@@ -129,6 +129,26 @@ export interface Particle {
   kind: 'shard' | 'spark' | 'null' | 'ring';
 }
 
+export interface FloatingText {
+  id: number;
+  pos: Vec2;
+  velY: number;
+  text: string;
+  subtext?: string;
+  color: string;
+  life: number;
+  maxLife: number;
+  scale: number;
+}
+
+export interface TrailPoint {
+  pos: Vec2;
+  life: number;
+  maxLife: number;
+}
+
+export type BgmTrack = 'title' | 'story' | 'stealth' | 'climax';
+
 export type RelicId =
   | 'twin_beacon'
   | 'phase_mirror'
@@ -204,6 +224,8 @@ export type GameMode = 'campaign' | 'endless';
 export type ScreenState =
   | 'menu'
   | 'level_select'
+  | 'story_archive'
+  | 'story'
   | 'guide'
   | 'playing'
   | 'paused'
@@ -235,6 +257,10 @@ export interface SaveData {
   totalInterferences: number;
   muted: boolean;
   touchMode: 'auto' | 'on' | 'off';
+  bgmVolume: number;
+  voiceVolume: number;
+  sfxVolume: number;
+  seenStories: Record<string, boolean>;
 }
 
 export interface InterferenceEvents {

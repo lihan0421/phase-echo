@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   circleCircleIntersections,
@@ -10,6 +12,7 @@ import { createInterferenceState, processWaveInterference } from '../interferenc
 import { CAMPAIGN_LEVELS } from '../levels';
 import { computeRelicModifiers } from '../relics';
 import { generateEndlessFloor } from '../roguelike';
+import { CHARACTERS, STORY_SCENES, VOICE_BARKS, getLevelStoryId } from '../story';
 import type { Enemy, HarmonicSwitch, LevelDef, NullZone, ShockBurst, WallSegment, Wave } from '../types';
 
 function makeWave(overrides: Partial<Wave>): Wave {
@@ -327,6 +330,63 @@ describe('endless roguelike generator', () => {
         const d = Math.hypot(e.pos.x - lvl.spawn.x, e.pos.y - lvl.spawn.y);
         expect(d).toBeGreaterThanOrEqual(180);
       }
+    }
+  });
+});
+
+describe('anime art, BGM OST, story, and voice assets', () => {
+  const pubDir = path.resolve(process.cwd(), 'public');
+
+  it('has all 6 bespoke anime art assets on disk', () => {
+    const required = [
+      'assets/art/title-kv.webp',
+      'assets/art/cg-abyss.webp',
+      'assets/art/cg-finale.webp',
+      'assets/art/char-shione.webp',
+      'assets/art/char-rin.webp',
+      'assets/art/char-echo0.webp',
+    ];
+    for (const rel of required) {
+      const full = path.join(pubDir, rel);
+      expect(fs.existsSync(full), `Missing art: ${rel}`).toBe(true);
+      expect(fs.statSync(full).size).toBeGreaterThan(10_000);
+    }
+  });
+
+  it('has all 4 seamless-looped BGM tracks on disk', () => {
+    for (const track of ['title', 'story', 'stealth', 'climax']) {
+      const full = path.join(pubDir, `assets/audio/bgm-${track}.mp3`);
+      expect(fs.existsSync(full), `Missing BGM: ${track}`).toBe(true);
+      expect(fs.statSync(full).size).toBeGreaterThan(100_000);
+    }
+  });
+
+  it('has complete story scenes for L01-L12, ending, endless, and all voice files', () => {
+    for (let i = 1; i <= 12; i++) {
+      expect(getLevelStoryId(i)).not.toBeNull();
+    }
+    expect(STORY_SCENES.story_ending).toBeDefined();
+    expect(STORY_SCENES.story_endless).toBeDefined();
+
+    for (const sc of Object.values(STORY_SCENES)) {
+      const bgRel = sc.bg.replace(/^\.\//, '');
+      expect(fs.existsSync(path.join(pubDir, bgRel)), `Missing bg: ${bgRel}`).toBe(true);
+      for (const line of sc.lines) {
+        const ch = CHARACTERS[line.speaker];
+        if (ch.portrait) {
+          const pRel = ch.portrait.replace(/^\.\//, '');
+          expect(fs.existsSync(path.join(pubDir, pRel)), `Missing portrait: ${pRel}`).toBe(true);
+        }
+        const vPath = path.join(pubDir, `assets/audio/voice/${line.id}.mp3`);
+        expect(fs.existsSync(vPath), `Missing voice: ${line.id}`).toBe(true);
+        expect(fs.statSync(vPath).size).toBeGreaterThan(2_000);
+      }
+    }
+
+    for (const bark of Object.values(VOICE_BARKS)) {
+      const vPath = path.join(pubDir, `assets/audio/voice/${bark.id}.mp3`);
+      expect(fs.existsSync(vPath), `Missing bark: ${bark.id}`).toBe(true);
+      expect(fs.statSync(vPath).size).toBeGreaterThan(2_000);
     }
   });
 });

@@ -9,12 +9,16 @@ const DEFAULT_SAVE: SaveData = {
   totalInterferences: 0,
   muted: false,
   touchMode: 'auto',
+  bgmVolume: 0.52,
+  voiceVolume: 0.92,
+  sfxVolume: 0.82,
+  seenStories: {},
 };
 
 export function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SAVE, levelProgress: {} };
+    if (!raw) return { ...DEFAULT_SAVE, levelProgress: {}, seenStories: {} };
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     return {
       unlockedLevel: typeof parsed.unlockedLevel === 'number' ? Math.max(1, parsed.unlockedLevel) : 1,
@@ -23,9 +27,13 @@ export function loadSave(): SaveData {
       totalInterferences: typeof parsed.totalInterferences === 'number' ? parsed.totalInterferences : 0,
       muted: Boolean(parsed.muted),
       touchMode: parsed.touchMode === 'on' || parsed.touchMode === 'off' ? parsed.touchMode : 'auto',
+      bgmVolume: typeof parsed.bgmVolume === 'number' ? parsed.bgmVolume : DEFAULT_SAVE.bgmVolume,
+      voiceVolume: typeof parsed.voiceVolume === 'number' ? parsed.voiceVolume : DEFAULT_SAVE.voiceVolume,
+      sfxVolume: typeof parsed.sfxVolume === 'number' ? parsed.sfxVolume : DEFAULT_SAVE.sfxVolume,
+      seenStories: parsed.seenStories && typeof parsed.seenStories === 'object' ? parsed.seenStories : {},
     };
   } catch {
-    return { ...DEFAULT_SAVE, levelProgress: {} };
+    return { ...DEFAULT_SAVE, levelProgress: {}, seenStories: {} };
   }
 }
 

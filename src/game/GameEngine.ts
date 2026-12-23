@@ -22,6 +22,7 @@ import type {
   Beacon,
   DampenerZone,
   Enemy,
+  FloatingText,
   GameMode,
   HarmonicSwitch,
   LevelDef,
@@ -33,6 +34,7 @@ import type {
   RunStats,
   ScreenState,
   ShockBurst,
+  TrailPoint,
   Vec2,
   WallSegment,
   Wave,
@@ -63,6 +65,7 @@ export interface EngineCallbacks {
   onLevelComplete: (stats: RunStats, level: LevelDef) => void;
   onEndlessFloorClear: (stats: RunStats, floorNumber: number) => void;
   onGameOver: (stats: RunStats, level: LevelDef) => void;
+  onVoiceBark?: (barkId: string) => void;
 }
 
 export class GameEngine {
@@ -84,6 +87,11 @@ export class GameEngine {
   public nullZones: NullZone[] = [];
   public shockBursts: ShockBurst[] = [];
   public particles: Particle[] = [];
+  public floatingTexts: FloatingText[] = [];
+  public playerTrail: TrailPoint[] = [];
+  public hitStopTimer = 0;
+  public screenFlash = 0;
+  public screenFlashColor = '#fde047';
 
   public beaconPhase: Phase = 1;
   public activeRelics: RelicId[] = [];
@@ -117,7 +125,9 @@ export class GameEngine {
   private pulseCooldown = 0;
   private beaconCooldown = 0;
   private footstepTimer = 0;
+  private trailTimer = 0;
   private nextBeaconId = 1;
+  private nextFloatId = 1;
   private interferenceState: InterferenceState = createInterferenceState();
   private hudThrottle = 0;
   private sound: SoundEngine;
@@ -194,6 +204,10 @@ export class GameEngine {
     this.nullZones = [];
     this.shockBursts = [];
     this.particles = [];
+    this.floatingTexts = [];
+    this.playerTrail = [];
+    this.hitStopTimer = 0;
+    this.screenFlash = 0;
     this.interferenceState = createInterferenceState();
 
     this.pulseCooldown = 0;
@@ -230,7 +244,7 @@ export class GameEngine {
     this.screen = screen;
     this.isAimingBeacon = false;
     this.sound.setNullZoneEffect(false);
-    if (screen === 'menu' || screen === 'level_select' || screen === 'guide') {
+    if (screen === 'menu' || screen === 'level_select' || screen === 'story_archive' || screen === 'story' || screen === 'guide') {
       this.initDemoWaves();
     }
     this.emitHud();
@@ -411,16 +425,43 @@ export class GameEngine {
     }
   }
 
+  private spawnFloatingText(pos: Vec2, text: string, color: string, subtext?: string, scale = 1): void {
+    this.floatingTexts.push({
+      id: this.nextFloatId++,
+      pos: { x: pos.x, y: pos.y - 14 },
+      velY: -38,
+      text,
+      subtext,
+      color,
+      life: 1.05,
+      maxLife: 1.05,
+      scale,
+    });
+  }
+
   public update(rawDt: number): void {
     const realDt = Math.min(rawDt, 0.05);
     this.ambientTime += realDt;
 
-    if (this.screen === 'menu' || this.screen === 'level_select' || this.screen === 'guide') {
+    if (
+      this.screen === 'menu' ||
+      this.screen === 'level_select' ||
+      this.screen === 'story_archive' ||
+      this.screen === 'story' ||
+      this.screen === 'guide'
+    ) {
       this.updateDemoBackground(realDt);
       return;
     }
 
     if (this.screen !== 'playing' || !this.level) {
+      return;
+    }
+
+    this.screenFlash = Math.max(0, this.screenFlash - realDt * 2.8);
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer -= realDt;
+      this.cameraShake = Math.max(0, this.cameraShake - realDt * 18);
       return;
     }
 
@@ -441,12 +482,15 @@ export class GameEngine {
     this.updateEnemies(dt);
     this.updateIlluminationDecay(dt);
     this.updateParticles(dt);
+    this.updateFloatingTexts(realDt);
+    this.updateTrail(realDt);
     this.updateCamera(realDt);
 
     // Check Exit Portal
     if (dist(this.playerPos, this.level.exit) <= this.level.exitRadius + this.playerRadius - 4) {
       this.sound.setNullZoneEffect(false);
       this.sound.playVictory();
+      this.callbacks.onVoiceBark?.('bark_clear_1');
       if (this.mode === 'endless') {
         this.callbacks.onEndlessFloorClear({ ...this.stats }, this.stats.floorNumber);
       } else {
@@ -699,6 +743,7 @@ export class GameEngine {
               e.targetPos = { x: w.origin.x, y: w.origin.y };
               e.alertTimer = 4.2;
               this.sound.playEnemyAlert(e.kind, this.getStereoPan(e.pos.x));
+              this.callbacks.onVoiceBark?.('bark_alert_1');
             } else {
               e.state = 'chase';
               e.targetPos = { x: w.origin.x, y: w.origin.y };
@@ -711,6 +756,7 @@ export class GameEngine {
             e.alertTimer = 4.5;
             if (wasCalm) {
               this.sound.playEnemyAlert(e.kind, this.getStereoPan(e.pos.x));
+              this.callbacks.onVoiceBark?.('bark_alert_1');
             }
           }
         }
@@ -743,30 +789,44 @@ export class GameEngine {
       this.stats.destructiveCount++;
       this.sound.playDestructiveNull(this.getStereoPan(nz.pos.x));
       this.spawnParticles(nz.pos, '#a78bfa', 14, 18, 65, 'null');
+      this.spawnFloatingText(nz.pos, '绝对静音', '#ddd6fe', 'NULL ZONE', 0.96);
+      this.screenFlash = Math.max(this.screenFlash, 0.16);
+      this.screenFlashColor = '#a78bfa';
+      this.callbacks.onVoiceBark?.(Math.random() < 0.5 ? 'bark_null_1' : 'bark_null_2');
     }
 
     for (const b of events.newShockBursts) {
       this.stats.constructiveCount++;
-      this.cameraShake = Math.max(this.cameraShake, 9);
+      this.cameraShake = Math.max(this.cameraShake, 11);
+      this.hitStopTimer = 0.032;
+      this.screenFlash = Math.max(this.screenFlash, 0.28);
+      this.screenFlashColor = '#fde047';
       this.sound.playConstructiveShock(this.getStereoPan(b.pos.x));
-      this.spawnParticles(b.pos, '#fde047', 22, 65, 220, 'spark');
+      this.spawnParticles(b.pos, '#fde047', 26, 75, 245, 'spark');
+      this.spawnFloatingText(b.pos, '共振爆发', '#fef08a', 'RESONANCE', 1.1);
+      this.callbacks.onVoiceBark?.(Math.random() < 0.5 ? 'bark_shock_1' : 'bark_shock_2');
     }
 
     for (const cw of events.brokenCrystals) {
       this.stats.crystalsBroken++;
       const mid = { x: (cw.x1 + cw.x2) * 0.5, y: (cw.y1 + cw.y2) * 0.5 };
       this.sound.playCrystalShatter(this.getStereoPan(mid.x));
-      this.spawnParticles(mid, '#e0f2fe', 20, 50, 210, 'shard');
+      this.spawnParticles(mid, '#e0f2fe', 24, 60, 240, 'shard');
+      this.spawnFloatingText(mid, '晶墙碎裂', '#e0f2fe', 'BREAK', 1.05);
+      this.callbacks.onVoiceBark?.('bark_crystal_1');
     }
 
     for (const sw of events.activatedSwitches) {
       this.sound.playGateOpen(this.getStereoPan(sw.pos.x));
-      this.spawnParticles(sw.pos, '#fde047', 16, 40, 140, 'spark');
+      this.spawnParticles(sw.pos, '#fde047', 18, 45, 160, 'spark');
+      this.spawnFloatingText(sw.pos, '闸门开启', '#86efac', 'GATE OPEN', 1.08);
+      this.callbacks.onVoiceBark?.('bark_gate_1');
     }
 
     for (const e of events.stunnedEnemies) {
       this.stats.enemiesStunned++;
       this.sound.playEnemyStun(this.getStereoPan(e.pos.x));
+      this.spawnFloatingText(e.pos, '眩晕', '#fde047', 'STUN', 0.92);
     }
 
     pruneInterferencePairs(this.interferenceState, this.waves);
@@ -906,7 +966,10 @@ export class GameEngine {
       if (dist(e.pos, this.playerPos) < e.radius + this.playerRadius - 3) {
         if (this.shieldReady) {
           this.shieldReady = false;
-          this.cameraShake = 14;
+          this.cameraShake = 16;
+          this.hitStopTimer = 0.048;
+          this.screenFlash = 0.42;
+          this.screenFlashColor = '#fde047';
           const burst: ShockBurst = {
             id: this.interferenceState.nextShockId++,
             pos: { x: this.playerPos.x, y: this.playerPos.y },
@@ -918,7 +981,9 @@ export class GameEngine {
           this.shockBursts.push(burst);
           this.spawnWave(this.playerPos, 1, 'shield', 220, 360);
           this.sound.playConstructiveShock(0);
-          this.spawnParticles(this.playerPos, '#fde047', 26, 70, 260, 'spark');
+          this.spawnParticles(this.playerPos, '#fde047', 30, 80, 270, 'spark');
+          this.spawnFloatingText(this.playerPos, '谐振护盾', '#fef08a', 'SHIELD', 1.18);
+          this.callbacks.onVoiceBark?.('bark_shield_1');
           const dummyEvents = {
             newNullZones: [],
             newShockBursts: [],
@@ -933,6 +998,7 @@ export class GameEngine {
         } else {
           this.sound.setNullZoneEffect(false);
           this.sound.playDefeat();
+          this.callbacks.onVoiceBark?.('bark_defeat_1');
           this.callbacks.onGameOver({ ...this.stats }, this.level);
           return;
         }
@@ -983,6 +1049,35 @@ export class GameEngine {
         p.vel.y *= Math.pow(0.18, dt);
       } else if (p.kind === 'ring') {
         p.size += dt * 95;
+      }
+    }
+  }
+
+  private updateFloatingTexts(dt: number): void {
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.life -= dt;
+      ft.pos.y += ft.velY * dt;
+      ft.velY *= Math.pow(0.28, dt);
+      if (ft.life <= 0) {
+        this.floatingTexts.splice(i, 1);
+      }
+    }
+  }
+
+  private updateTrail(dt: number): void {
+    const spd = Math.hypot(this.playerVel.x, this.playerVel.y);
+    if (spd > 35) {
+      this.trailTimer -= dt;
+      if (this.trailTimer <= 0) {
+        this.trailTimer = 0.032;
+        this.playerTrail.push({ pos: { x: this.playerPos.x, y: this.playerPos.y }, life: 0.42, maxLife: 0.42 });
+      }
+    }
+    for (let i = this.playerTrail.length - 1; i >= 0; i--) {
+      this.playerTrail[i].life -= dt;
+      if (this.playerTrail[i].life <= 0) {
+        this.playerTrail.splice(i, 1);
       }
     }
   }

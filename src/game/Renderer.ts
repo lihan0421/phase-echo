@@ -12,6 +12,7 @@ export class Renderer {
   private scale = 1;
   private offsetX = 0;
   private offsetY = 0;
+  private dustMotes: Array<{ x: number; y: number; r: number; spd: number; phase: number; color: string }> = [];
 
   constructor(canvas: HTMLCanvasElement, engine: GameEngine) {
     this.canvas = canvas;
@@ -19,6 +20,16 @@ export class Renderer {
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     this.ctx = ctx;
     this.engine = engine;
+    for (let i = 0; i < 42; i++) {
+      this.dustMotes.push({
+        x: Math.random(),
+        y: Math.random(),
+        r: 1 + Math.random() * 2.2,
+        spd: 0.008 + Math.random() * 0.018,
+        phase: Math.random() * Math.PI * 2,
+        color: i % 5 === 0 ? '#fde047' : i % 3 === 0 ? '#f43f5e' : '#38bdf8',
+      });
+    }
     this.resize();
   }
 
@@ -95,15 +106,44 @@ export class Renderer {
     const isMenu =
       this.engine.screen === 'menu' ||
       this.engine.screen === 'level_select' ||
+      this.engine.screen === 'story_archive' ||
+      this.engine.screen === 'story' ||
       this.engine.screen === 'guide';
+
+    if (isMenu) {
+      // Transparent layer over full-bleed anime key visual backdrop
+      ctx.clearRect(0, 0, this.viewW, this.viewH);
+      this.drawAbyssMotes(ctx, 0.55);
+      ctx.save();
+      ctx.translate(this.offsetX, this.offsetY);
+      ctx.scale(this.scale, this.scale);
+      this.drawDemoScene(ctx);
+      ctx.restore();
+      return;
+    }
+
+    // Subtle deep-sea radial background + caustic light shafts
+    const bgGrad = ctx.createRadialGradient(
+      this.viewW * 0.5,
+      this.viewH * 0.25,
+      40,
+      this.viewW * 0.5,
+      this.viewH * 0.5,
+      Math.max(this.viewW, this.viewH) * 0.85,
+    );
+    bgGrad.addColorStop(0, '#071429');
+    bgGrad.addColorStop(0.55, '#040a18');
+    bgGrad.addColorStop(1, '#02050d');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
+    this.drawCausticShafts(ctx);
+    this.drawAbyssMotes(ctx, 0.72);
 
     ctx.save();
     ctx.translate(this.offsetX, this.offsetY);
     ctx.scale(this.scale, this.scale);
 
-    if (isMenu) {
-      this.drawDemoScene(ctx);
-    } else if (this.engine.level) {
+    if (this.engine.level) {
       this.drawOscilloscopeGrid(ctx, this.engine.level.width, this.engine.level.height);
       this.drawDampeners(ctx);
       this.drawNullZones(ctx);
@@ -116,17 +156,110 @@ export class Renderer {
       this.drawBeacons(ctx);
       this.drawBeaconAim(ctx);
       this.drawEnemies(ctx);
+      this.drawPlayerTrail(ctx);
       this.drawPlayer(ctx);
       this.drawParticles(ctx);
+      this.drawFloatingTexts(ctx);
     }
 
     ctx.restore();
 
-    if (!isMenu && this.engine.level) {
+    if (this.engine.level) {
       this.drawOffscreenExitArrow(ctx);
     }
 
+    if (this.engine.screenFlash > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = this.engine.screenFlash * 0.22;
+      ctx.fillStyle = this.engine.screenFlashColor;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+      ctx.restore();
+    }
+
     this.drawVignetteAndBrackets(ctx);
+  }
+
+  private drawCausticShafts(ctx: CanvasRenderingContext2D): void {
+    const t = this.engine.ambientTime;
+    ctx.save();
+    for (let i = 0; i < 4; i++) {
+      const sway = Math.sin(t * 0.22 + i * 1.7) * 60;
+      const x = this.viewW * (0.15 + i * 0.24) + sway;
+      const grad = ctx.createLinearGradient(x, 0, x + 120, this.viewH * 0.85);
+      grad.addColorStop(0, 'rgba(56, 189, 248, 0.055)');
+      grad.addColorStop(0.6, 'rgba(56, 189, 248, 0.015)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(x - 45, 0);
+      ctx.lineTo(x + 45, 0);
+      ctx.lineTo(x + 190, this.viewH);
+      ctx.lineTo(x + 40, this.viewH);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawAbyssMotes(ctx: CanvasRenderingContext2D, alphaMult: number): void {
+    const t = this.engine.ambientTime;
+    ctx.save();
+    for (let i = 0; i < this.dustMotes.length; i++) {
+      const m = this.dustMotes[i];
+      const y = ((m.y - t * m.spd) % 1 + 1) % 1;
+      const x = (m.x + Math.sin(t * 0.4 + m.phase) * 0.015 + 1) % 1;
+      const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.1 + m.phase));
+      ctx.globalAlpha = tw * 0.36 * alphaMult;
+      ctx.fillStyle = m.color;
+      ctx.beginPath();
+      ctx.arc(x * this.viewW, y * this.viewH, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawPlayerTrail(ctx: CanvasRenderingContext2D): void {
+    const trail = this.engine.playerTrail;
+    if (trail.length < 2) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 1; i < trail.length; i++) {
+      const a = trail[i - 1];
+      const b = trail[i];
+      const alpha = clamp(b.life / b.maxLife, 0, 1);
+      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha * 0.42})`;
+      ctx.lineWidth = 2 + alpha * 5;
+      ctx.beginPath();
+      ctx.moveTo(a.pos.x, a.pos.y);
+      ctx.lineTo(b.pos.x, b.pos.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawFloatingTexts(ctx: CanvasRenderingContext2D): void {
+    for (let i = 0; i < this.engine.floatingTexts.length; i++) {
+      const ft = this.engine.floatingTexts[i];
+      const alpha = clamp(ft.life / (ft.maxLife * 0.55), 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(ft.pos.x, ft.pos.y);
+      ctx.scale(ft.scale, ft.scale);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = ft.color;
+      ctx.shadowBlur = 12;
+      ctx.font = '800 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, 0, 0);
+      if (ft.subtext) {
+        ctx.shadowBlur = 0;
+        ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
+        ctx.fillText(ft.subtext, 0, 12);
+      }
+      ctx.restore();
+    }
   }
 
   private drawDemoScene(ctx: CanvasRenderingContext2D): void {
@@ -246,14 +379,30 @@ export class Renderer {
       ctx.lineCap = 'round';
 
       if (w.kind === 'solid') {
+        // Beveled obsidian wall body with glowing neon cyan trim & endpoint anchors
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
+        ctx.lineWidth = 7.5;
+        ctx.beginPath();
+        ctx.moveTo(w.x1, w.y1);
+        ctx.lineTo(w.x2, w.y2);
+        ctx.stroke();
+
         ctx.shadowColor = '#38bdf8';
-        ctx.shadowBlur = glow > 0.3 ? glow * 10 : 0;
-        ctx.strokeStyle = `rgba(125, 211, 252, ${0.08 + glow * 0.78})`;
+        ctx.shadowBlur = glow > 0.25 ? glow * 14 : 0;
+        ctx.strokeStyle = `rgba(125, 211, 252, ${0.12 + glow * 0.82})`;
         ctx.lineWidth = 2.6 + glow * 1.1;
         ctx.beginPath();
         ctx.moveTo(w.x1, w.y1);
         ctx.lineTo(w.x2, w.y2);
         ctx.stroke();
+
+        if (glow > 0.25) {
+          ctx.fillStyle = `rgba(224, 242, 254, ${glow * 0.7})`;
+          ctx.beginPath();
+          ctx.arc(w.x1, w.y1, 2.4, 0, Math.PI * 2);
+          ctx.arc(w.x2, w.y2, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else if (w.kind === 'reflector') {
         // Silvery double mirror wall with ticks
         ctx.shadowColor = '#e0f2fe';
@@ -415,11 +564,21 @@ export class Renderer {
 
       ctx.save();
       ctx.globalAlpha = alpha;
+      // Soft trailing volumetric wake band for non-footstep waves
+      if (!w.isFootstep && w.radius > 16) {
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = alpha * 0.16;
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.arc(w.origin.x, w.origin.y, Math.max(2, w.radius - 6), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
       ctx.strokeStyle = color;
       ctx.lineWidth = lineW;
       if (!w.isFootstep) {
         ctx.shadowColor = color;
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = 14;
       }
       if (w.phase === -1 && !w.isFootstep) {
         ctx.setLineDash([12, 6]);
