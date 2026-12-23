@@ -43,6 +43,7 @@ import type {
 export interface HudSnapshot {
   screen: ScreenState;
   mode: GameMode;
+  levelCode: string;
   levelName: string;
   levelSubtitle: string;
   levelIndex: number;
@@ -51,6 +52,7 @@ export interface HudSnapshot {
   beaconsReady: number;
   maxBeacons: number;
   beaconCooldownPct: number;
+  dashCooldownPct: number;
   shieldReady: boolean;
   inNullZone: boolean;
   inDampener: boolean;
@@ -92,6 +94,11 @@ export class GameEngine {
   public hitStopTimer = 0;
   public screenFlash = 0;
   public screenFlashColor = '#fde047';
+  public dashTimer = 0;
+  public dashCooldown = 0;
+  public dashDir: Vec2 = { x: 1, y: 0 };
+  public castAnimTimer = 0;
+  public castAnimPhase: Phase = 1;
 
   public beaconPhase: Phase = 1;
   public activeRelics: RelicId[] = [];
@@ -212,6 +219,9 @@ export class GameEngine {
 
     this.pulseCooldown = 0;
     this.beaconCooldown = 0;
+    this.dashCooldown = 0;
+    this.dashTimer = 0;
+    this.castAnimTimer = 0;
     this.footstepTimer = 0;
     this.echoCloakTimer = 0;
     this.isAimingBeacon = false;
@@ -282,6 +292,8 @@ export class GameEngine {
     const maxRange = 290 * this.modifiers.waveRangeMult;
     this.spawnWave(this.playerPos, phase, 'player', maxRange, 330);
     this.pulseCooldown = 0.28;
+    this.castAnimTimer = 0.28;
+    this.castAnimPhase = phase;
     this.stats.pulsesFired++;
 
     if (phase === -1 && this.modifiers.echoCloakDuration > 0) {
@@ -289,7 +301,26 @@ export class GameEngine {
     }
 
     this.sound.playPulse(phase, 0, false);
-    this.spawnRingParticle(this.playerPos, phase === 1 ? '#38bdf8' : '#f43f5e', 26);
+    this.spawnRingParticle(this.playerPos, phase === 1 ? '#f59e0b' : '#e11d48', 28);
+    this.spawnParticles(this.playerPos, phase === 1 ? '#fde047' : '#fb7185', 8, 35, 115, 'spark');
+    this.emitHud();
+    return true;
+  }
+
+  public triggerEmberDash(): boolean {
+    if (this.screen !== 'playing' || this.dashCooldown > 0 || this.dashTimer > 0) return false;
+    const moveLen = Math.hypot(this.moveInput.x, this.moveInput.y);
+    if (moveLen > 0.08) {
+      this.dashDir = { x: this.moveInput.x / moveLen, y: this.moveInput.y / moveLen };
+    } else {
+      this.dashDir = { x: Math.cos(this.playerFacing), y: Math.sin(this.playerFacing) };
+    }
+    this.playerFacing = Math.atan2(this.dashDir.y, this.dashDir.x);
+    this.dashTimer = 0.16;
+    this.dashCooldown = 1.45;
+    this.spawnParticles(this.playerPos, '#f59e0b', 12, 40, 155, 'spark');
+    this.spawnFloatingText(this.playerPos, '焰步', '#fde047', 'DASH', 0.82);
+    this.sound.playBeaconThrow();
     this.emitHud();
     return true;
   }
@@ -471,6 +502,8 @@ export class GameEngine {
     this.stats.elapsedTime += realDt;
     this.pulseCooldown = Math.max(0, this.pulseCooldown - realDt);
     this.beaconCooldown = Math.max(0, this.beaconCooldown - realDt);
+    this.dashCooldown = Math.max(0, this.dashCooldown - realDt);
+    this.castAnimTimer = Math.max(0, this.castAnimTimer - realDt);
     this.echoCloakTimer = Math.max(0, this.echoCloakTimer - dt);
     this.cameraShake = Math.max(0, this.cameraShake - realDt * 28);
 
@@ -577,7 +610,13 @@ export class GameEngine {
 
     const len = Math.hypot(this.moveInput.x, this.moveInput.y);
     const mag = Math.min(1, len);
-    if (len > 0.01) {
+    if (this.dashTimer > 0) {
+      this.dashTimer -= dt;
+      const dashSpeed = 540 * this.modifiers.speedMult;
+      this.playerVel.x = this.dashDir.x * dashSpeed;
+      this.playerVel.y = this.dashDir.y * dashSpeed;
+      this.spawnParticles(this.playerPos, '#f59e0b', 2, 15, 65, 'spark');
+    } else if (len > 0.01) {
       const nx = this.moveInput.x / len;
       const ny = this.moveInput.y / len;
       this.playerVel.x = nx * speed * mag;
@@ -788,8 +827,8 @@ export class GameEngine {
     for (const nz of events.newNullZones) {
       this.stats.destructiveCount++;
       this.sound.playDestructiveNull(this.getStereoPan(nz.pos.x));
-      this.spawnParticles(nz.pos, '#a78bfa', 14, 18, 65, 'null');
-      this.spawnFloatingText(nz.pos, '绝对静音', '#ddd6fe', 'NULL ZONE', 0.96);
+      this.spawnParticles(nz.pos, '#e11d48', 14, 18, 65, 'null');
+      this.spawnFloatingText(nz.pos, '黑焰寂灭', '#fecdd3', 'SILENCE', 0.96);
       this.screenFlash = Math.max(this.screenFlash, 0.16);
       this.screenFlashColor = '#a78bfa';
       this.callbacks.onVoiceBark?.(Math.random() < 0.5 ? 'bark_null_1' : 'bark_null_2');
@@ -800,10 +839,10 @@ export class GameEngine {
       this.cameraShake = Math.max(this.cameraShake, 11);
       this.hitStopTimer = 0.032;
       this.screenFlash = Math.max(this.screenFlash, 0.28);
-      this.screenFlashColor = '#fde047';
+      this.screenFlashColor = '#f59e0b';
       this.sound.playConstructiveShock(this.getStereoPan(b.pos.x));
       this.spawnParticles(b.pos, '#fde047', 26, 75, 245, 'spark');
-      this.spawnFloatingText(b.pos, '共振爆发', '#fef08a', 'RESONANCE', 1.1);
+      this.spawnFloatingText(b.pos, '焚烬爆发', '#fef08a', 'IGNITION', 1.12);
       this.callbacks.onVoiceBark?.(Math.random() < 0.5 ? 'bark_shock_1' : 'bark_shock_2');
     }
 
@@ -811,15 +850,15 @@ export class GameEngine {
       this.stats.crystalsBroken++;
       const mid = { x: (cw.x1 + cw.x2) * 0.5, y: (cw.y1 + cw.y2) * 0.5 };
       this.sound.playCrystalShatter(this.getStereoPan(mid.x));
-      this.spawnParticles(mid, '#e0f2fe', 24, 60, 240, 'shard');
-      this.spawnFloatingText(mid, '晶墙碎裂', '#e0f2fe', 'BREAK', 1.05);
+      this.spawnParticles(mid, '#fde047', 24, 60, 240, 'shard');
+      this.spawnFloatingText(mid, '晶簇粉碎', '#fef08a', 'BREAK', 1.05);
       this.callbacks.onVoiceBark?.('bark_crystal_1');
     }
 
     for (const sw of events.activatedSwitches) {
       this.sound.playGateOpen(this.getStereoPan(sw.pos.x));
-      this.spawnParticles(sw.pos, '#fde047', 18, 45, 160, 'spark');
-      this.spawnFloatingText(sw.pos, '闸门开启', '#86efac', 'GATE OPEN', 1.08);
+      this.spawnParticles(sw.pos, '#f59e0b', 18, 45, 160, 'spark');
+      this.spawnFloatingText(sw.pos, '防爆门开启', '#86efac', 'GATE OPEN', 1.08);
       this.callbacks.onVoiceBark?.('bark_gate_1');
     }
 
@@ -962,8 +1001,8 @@ export class GameEngine {
         this.level.height,
       );
 
-      // Player collision check
-      if (dist(e.pos, this.playerPos) < e.radius + this.playerRadius - 3) {
+      // Player collision check (brief invulnerability during peak Ember Dash frames)
+      if (this.dashTimer <= 0.02 && dist(e.pos, this.playerPos) < e.radius + this.playerRadius - 3) {
         if (this.shieldReady) {
           this.shieldReady = false;
           this.cameraShake = 16;
@@ -1099,6 +1138,7 @@ export class GameEngine {
       this.callbacks.onHudUpdate({
         screen: this.screen,
         mode: this.mode,
+        levelCode: 'JT8-1',
         levelName: '',
         levelSubtitle: '',
         levelIndex: 1,
@@ -1106,6 +1146,7 @@ export class GameEngine {
         beaconsReady: this.getAvailableBeacons(),
         maxBeacons: this.modifiers.maxBeacons,
         beaconCooldownPct: 0,
+        dashCooldownPct: 0,
         shieldReady: this.shieldReady,
         inNullZone: false,
         inDampener: false,
@@ -1121,6 +1162,7 @@ export class GameEngine {
     this.callbacks.onHudUpdate({
       screen: this.screen,
       mode: this.mode,
+      levelCode: this.level.code,
       levelName: this.level.name,
       levelSubtitle: this.level.subtitle,
       levelIndex: this.level.index,
@@ -1129,6 +1171,7 @@ export class GameEngine {
       beaconsReady: this.getAvailableBeacons(),
       maxBeacons: this.modifiers.maxBeacons,
       beaconCooldownPct: clamp(this.beaconCooldown / maxCd, 0, 1),
+      dashCooldownPct: clamp(this.dashCooldown / 1.45, 0, 1),
       shieldReady: this.shieldReady,
       inNullZone: this.playerInNullZone,
       inDampener: this.playerInDampener,

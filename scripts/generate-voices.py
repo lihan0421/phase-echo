@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Generate neural Chinese voice acting for all PhaseEcho story lines & combat barks
-using edge-tts + ffmpeg character acoustic filters.
+Generate neural Chinese voice acting for all Arknights: Ashes of Resonance
+(Talulah, FrostNova, Deathless Black Snake, PRTS Archive) voice lines & combat barks.
+Uses only verified active Edge-TTS voices + ffmpeg character acoustic EQ.
 """
 from __future__ import annotations
 
@@ -16,35 +17,38 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "voice-lines.json"
 OUT_DIR = ROOT / "public" / "assets" / "audio" / "voice"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
-TMP_DIR = Path(tempfile.mkdtemp(prefix="phaseecho_tts_"))
+TMP_DIR = Path(tempfile.mkdtemp(prefix="arknights_tts_"))
 
 VOICE_PROFILES = {
-    "shione": {
-        "voice": "zh-CN-XiaoyiNeural",
-        "rate": "+4%",
-        "pitch": "+2Hz",
-        "filter": "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,loudnorm=I=-14:TP=-1.5:LRA=9",
-    },
-    "rin": {
+    "talulah": {
         "voice": "zh-CN-XiaoxiaoNeural",
-        "rate": "+6%",
-        "pitch": "+0Hz",
-        # Subtle orbital radio-comms sheen
+        "rate": "+2%",
+        "pitch": "-2Hz",
         "filter": (
-            "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,"
-            "highpass=f=240,lowpass=f=5400,aecho=0.82:0.78:16:0.14,"
+            "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-45dB,"
             "loudnorm=I=-14:TP=-1.5:LRA=9"
         ),
     },
-    "echo0": {
-        "voice": "zh-CN-XiaohanNeural",
-        "fallback_voice": "zh-CN-XiaochenNeural",
-        "rate": "-8%",
-        "pitch": "-2Hz",
-        # Ethereal abyssal echo reverb
+    "frostnova": {
+        "voice": "zh-CN-XiaoyiNeural",
+        "rate": "-2%",
+        "pitch": "+1Hz",
+        # Delicate crystalline radio comms filter
         "filter": (
-            "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,"
-            "aecho=0.8:0.72:65|130:0.32|0.2,"
+            "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-45dB,"
+            "highpass=f=220,lowpass=f=5600,aecho=0.82:0.78:15:0.12,"
+            "loudnorm=I=-14:TP=-1.5:LRA=9"
+        ),
+    },
+    "snake": {
+        "voice": "zh-CN-YunjianNeural",
+        "fallback_voice": "zh-CN-YunxiNeural",
+        "rate": "-10%",
+        "pitch": "-6Hz",
+        # Dark cathedral aristocrat reverb
+        "filter": (
+            "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-45dB,"
+            "aecho=0.8:0.75:55|115:0.34|0.22,"
             "loudnorm=I=-14:TP=-1.5:LRA=9"
         ),
     },
@@ -52,7 +56,10 @@ VOICE_PROFILES = {
         "voice": "zh-CN-YunxiNeural",
         "rate": "-4%",
         "pitch": "-1Hz",
-        "filter": "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,loudnorm=I=-14:TP=-1.5:LRA=9",
+        "filter": (
+            "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-45dB,"
+            "loudnorm=I=-14:TP=-1.5:LRA=9"
+        ),
     },
 }
 
@@ -66,10 +73,6 @@ async def synth_one(sem: asyncio.Semaphore, item: dict[str, str]) -> None:
     prof = VOICE_PROFILES[speaker]
     raw_mp3 = TMP_DIR / f"{vid}_raw.mp3"
     out_mp3 = OUT_DIR / f"{vid}.mp3"
-
-    if out_mp3.exists() and out_mp3.stat().st_size > 1500:
-        print(f"[TTS] SKIP {out_mp3.name} (cached)", flush=True)
-        return
 
     async with sem:
         last_err = None
@@ -96,11 +99,10 @@ async def synth_one(sem: asyncio.Semaphore, item: dict[str, str]) -> None:
             if last_err is None:
                 break
 
-        # Also try running edge-tts CLI or macOS Tingting/Meijia neural-ish fallback if Bing resets socket
         if last_err is not None or not raw_mp3.exists():
             aiff_tmp = TMP_DIR / f"{vid}_mac.aiff"
-            mac_voice = "Tingting" if speaker in ("shione", "rin", "echo0") else "Eddy (Chinese (China mainland))"
-            mac_rate = "195" if speaker == "shione" else "205" if speaker == "rin" else "165"
+            mac_voice = "Tingting" if speaker in ("talulah", "frostnova") else "Eddy (Chinese (China mainland))"
+            mac_rate = "190" if speaker == "talulah" else "178" if speaker == "frostnova" else "158"
             res_mac = subprocess.run(
                 ["say", "-v", mac_voice, "-r", mac_rate, "-o", str(aiff_tmp), text],
                 capture_output=True,
@@ -112,15 +114,12 @@ async def synth_one(sem: asyncio.Semaphore, item: dict[str, str]) -> None:
                     capture_output=True,
                     text=True,
                 )
-            if res_mac.returncode == 0 and aiff_tmp.exists():
-                raw_mp3 = aiff_tmp
-                last_err = None
-                print(f"[TTS] FALLBACK macOS voice for {vid} ({speaker})", flush=True)
+            if res_mac.returncode != 0 or not aiff_tmp.exists():
+                raise RuntimeError(f"TTS failed for {vid}: {last_err}")
+            raw_mp3 = aiff_tmp
+            print(f"[TTS] FALLBACK macOS voice for {vid} ({speaker})", flush=True)
 
-        await asyncio.sleep(0.25)
-
-        if last_err is not None or not raw_mp3.exists():
-            raise RuntimeError(f"TTS failed for {vid}: {last_err}")
+        await asyncio.sleep(0.18)
 
         cmd = [
             "ffmpeg",
@@ -147,11 +146,14 @@ async def synth_one(sem: asyncio.Semaphore, item: dict[str, str]) -> None:
 
 
 async def main() -> None:
+    # Clear stale voice clips so every line matches the new Arknights cast cleanly
+    for old in OUT_DIR.glob("*.mp3"):
+        old.unlink()
     lines = json.loads(MANIFEST.read_text(encoding="utf-8"))
     sem = asyncio.Semaphore(1)
     await asyncio.gather(*(synth_one(sem, item) for item in lines))
     shutil.rmtree(TMP_DIR, ignore_errors=True)
-    print(f"[TTS] All {len(lines)} voice clips generated cleanly.", flush=True)
+    print(f"[TTS] All {len(lines)} Arknights voice clips generated cleanly.", flush=True)
 
 
 if __name__ == "__main__":

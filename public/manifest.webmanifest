@@ -1,13 +1,13 @@
 {
-  "name": "PhaseEcho · 干涉声呐",
-  "short_name": "PhaseEcho",
-  "description": "基于实时声波干涉的暗黑极简潜行解谜与无尽地牢 Roguelike 小游戏",
+  "name": "明日方舟：灰烬回响",
+  "short_name": "灰烬回响",
+  "description": "以塔露拉为主角的明日方舟主题声波共振潜行动作 & 集成战略 Roguelike 小游戏",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#030712",
-  "theme_color": "#030712",
+  "background_color": "#090c12",
+  "theme_color": "#090c12",
   "lang": "zh-CN",
   "icons": [
     {

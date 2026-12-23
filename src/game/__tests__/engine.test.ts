@@ -289,6 +289,8 @@ describe('campaign level integrity', () => {
     expect(CAMPAIGN_LEVELS.length).toBe(12);
     for (const lvl of CAMPAIGN_LEVELS) {
       expect(lvl.walls.length).toBeGreaterThanOrEqual(4);
+      expect(lvl.code).toMatch(/^JT8-\d+$/);
+      expect(['tundra', 'chernobog', 'citadel']).toContain(lvl.biome);
       expect(lvl.exit.x).toBeGreaterThan(24);
       expect(lvl.exit.x).toBeLessThan(lvl.width - 24);
       expect(lvl.exit.y).toBeGreaterThan(24);
@@ -337,14 +339,14 @@ describe('endless roguelike generator', () => {
 describe('anime art, BGM OST, story, and voice assets', () => {
   const pubDir = path.resolve(process.cwd(), 'public');
 
-  it('has all 6 bespoke anime art assets on disk', () => {
+  it('has all 6 bespoke Arknights anime art assets on disk', () => {
     const required = [
       'assets/art/title-kv.webp',
-      'assets/art/cg-abyss.webp',
+      'assets/art/cg-chernobog.webp',
       'assets/art/cg-finale.webp',
-      'assets/art/char-shione.webp',
-      'assets/art/char-rin.webp',
-      'assets/art/char-echo0.webp',
+      'assets/art/char-talulah.webp',
+      'assets/art/char-frostnova.webp',
+      'assets/art/char-snake.webp',
     ];
     for (const rel of required) {
       const full = path.join(pubDir, rel);

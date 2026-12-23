@@ -193,9 +193,13 @@ export interface RelicModifiers {
   beaconEcho: boolean;
 }
 
+export type BiomeId = 'tundra' | 'chernobog' | 'citadel';
+
 export interface LevelDef {
   id: string;
   index: number;
+  code: string;
+  biome: BiomeId;
   name: string;
   subtitle: string;
   hint?: string;

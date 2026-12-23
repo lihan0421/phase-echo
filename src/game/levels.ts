@@ -22,13 +22,15 @@ function borderWalls(w: number, h: number, prefix: string): Omit<WallSegment, 'i
 }
 
 export const CAMPAIGN_LEVELS: LevelDef[] = [
-  // L01: First Echo
+  // ACT I: URSUS TUNDRA (JT8-1 ~ JT8-4)
   {
     id: 'l01',
     index: 1,
-    name: '首次回声',
-    subtitle: 'FIRST ECHO',
-    hint: '按 Space / + 键发出声呐看清暗廊，沿底部绕开寻声者前往光环出口',
+    code: 'JT8-1',
+    biome: 'tundra',
+    name: '雪原余烬',
+    subtitle: 'URSUS TUNDRA',
+    hint: 'WASD 移动 · Space 挥出炽炎(+)探路 · C / 闪避 施展焰步，绕开乌萨斯巡逻兵抵达撤离点',
     width: 960,
     height: 600,
     spawn: { x: 110, y: 300 },
@@ -56,14 +58,14 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L02: Absolute Silence (Destructive Interference)
   {
     id: 'l02',
     index: 2,
-    name: '绝对静音',
+    code: 'JT8-2',
+    biome: 'tundra',
+    name: '寂灭之焰',
     subtitle: 'ABSOLUTE SILENCE',
-    hint: '拖曳抛出反相 (-) 信标，再发正相 (+) 波交汇形成紫色静音盲区穿过',
+    hint: '左键拖曳抛出反相(−)炎晶信标，再发正相(+)炎波交汇形成「寂灭盲区」悄然穿过',
     width: 960,
     height: 600,
     spawn: { x: 110, y: 300 },
@@ -92,14 +94,14 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L03: Crystal Resonance (Constructive Interference)
   {
     id: 'l03',
     index: 3,
-    name: '晶体共振',
-    subtitle: 'CRYSTAL RESONANCE',
-    hint: '向晶墙抛掷正相 (+) 信标，再补一道正相 (+) 波触发白金共振震碎晶墙',
+    code: 'JT8-3',
+    biome: 'tundra',
+    name: '源石晶簇',
+    subtitle: 'ORIGINIUM CLUSTER',
+    hint: '向源石晶簇抛出正相(+)信标，再补一道正相(+)炎波触发焚烬爆发将其震碎',
     width: 960,
     height: 600,
     spawn: { x: 120, y: 300 },
@@ -127,14 +129,14 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L04: Mirror Echo (Reflector Wall)
   {
     id: 'l04',
     index: 4,
-    name: '镜面回响',
-    subtitle: 'MIRROR ECHO',
-    hint: '靠近银色反射壁发波，声波会与自身反射波叠加，无需信标即可破晶',
+    code: 'JT8-4',
+    biome: 'tundra',
+    name: '折光之棱',
+    subtitle: 'PRISM REFLECTION',
+    hint: '靠近银色法术棱镜挥剑，炎波会与自身倒影同相叠加，无需信标即可破晶',
     width: 960,
     height: 600,
     spawn: { x: 120, y: 460 },
@@ -162,13 +164,15 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
     ],
   },
 
-  // L05: Borrowed Frequency (Resonator Enemy)
+  // ACT II: CHERNOBOG RUINS (JT8-5 ~ JT8-8)
   {
     id: 'l05',
     index: 5,
-    name: '借力打力',
-    subtitle: 'BORROWED FREQUENCY',
-    hint: '共鸣守卫会定时发正相波：用反相 (-) 消音躲避，或同相 (+) 借波碎晶',
+    code: 'JT8-5',
+    biome: 'chernobog',
+    name: '切城废墟',
+    subtitle: 'CHERNOBOG RUINS',
+    hint: '帝国炮术师会咏唱金色法术波：用黑焰(−)抵消静音，或用炽炎(+)借波碎晶',
     width: 960,
     height: 600,
     spawn: { x: 110, y: 300 },
@@ -199,14 +203,14 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L06: Harmonic Gate (Switch + Gate)
   {
     id: 'l06',
     index: 6,
-    name: '共振之门',
-    subtitle: 'HARMONIC GATE',
-    hint: '在菱形共振开关附近触发同相冲击波，即可永久开启能量闸门',
+    code: 'JT8-6',
+    biome: 'chernobog',
+    name: '防爆闸门',
+    subtitle: 'BLAST GATE',
+    hint: '在菱形源石开关附近触发同相焚烬冲击，即可永久开启防爆闸门',
     width: 960,
     height: 600,
     spawn: { x: 120, y: 500 },
@@ -250,14 +254,14 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L07: Dampener Corridor (Dampener + Lurker)
   {
     id: 'l07',
     index: 7,
-    name: '吸音暗廊',
-    subtitle: 'DAMPENER CORRIDOR',
-    hint: '深青色吸音区可隔绝声波；潜伏者平时沉睡，被声波扫到就会苏醒',
+    code: 'JT8-7',
+    biome: 'chernobog',
+    name: '国度之影',
+    subtitle: 'DOMINION SHADOW',
+    hint: '深青色抑音隔离区可吸收声波；帝国利刃沉睡时极度危险，别让声波扫过他',
     width: 960,
     height: 600,
     spawn: { x: 100, y: 300 },
@@ -289,13 +293,13 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L08: Dual Symphony
   {
     id: 'l08',
     index: 8,
-    name: '双波交响',
-    subtitle: 'DUAL SYMPHONY',
+    code: 'JT8-8',
+    biome: 'chernobog',
+    name: '双焰交响',
+    subtitle: 'DUAL FLAMES',
     width: 1040,
     height: 640,
     spawn: { x: 110, y: 320 },
@@ -339,12 +343,14 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
     ],
   },
 
-  // L09: Refraction Maze
+  // ACT III: CORE CITADEL (JT8-9 ~ JT8-12)
   {
     id: 'l09',
     index: 9,
-    name: '折射迷宫',
-    subtitle: 'REFRACTION MAZE',
+    code: 'JT8-9',
+    biome: 'citadel',
+    name: '折射圣堂',
+    subtitle: 'PRISM SANCTUARY',
     width: 1080,
     height: 660,
     spawn: { x: 110, y: 550 },
@@ -362,9 +368,7 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       wall('l9-c2', 680, 180, 680, 310, 'crystal'),
       wall('l9-w4', 680, 310, 680, 460, 'solid'),
     ],
-    dampeners: [
-      { id: 'l9-d1', x: 120, y: 130, w: 110, h: 120 },
-    ],
+    dampeners: [{ id: 'l9-d1', x: 120, y: 130, w: 110, h: 120 }],
     switches: [],
     enemies: [
       {
@@ -374,11 +378,7 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
         pulseInterval: 2.6,
         pulseOffset: 0.2,
       },
-      {
-        id: 'l9-e2',
-        kind: 'lurker',
-        pos: { x: 520, y: 110 },
-      },
+      { id: 'l9-e2', kind: 'lurker', pos: { x: 520, y: 110 } },
       {
         id: 'l9-e3',
         kind: 'stalker',
@@ -390,13 +390,13 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L10: Blindspot Escape
   {
     id: 'l10',
     index: 10,
-    name: '盲区突围',
-    subtitle: 'BLINDSPOT ESCAPE',
+    code: 'JT8-10',
+    biome: 'citadel',
+    name: '帝国利刃',
+    subtitle: "EMPEROR'S BLADE",
     width: 1120,
     height: 680,
     spawn: { x: 110, y: 340 },
@@ -440,13 +440,13 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       },
     ],
   },
-
-  // L11: Resonance Sanctum
   {
     id: 'l11',
     index: 11,
-    name: '共鸣圣殿',
-    subtitle: 'RESONANCE SANCTUM',
+    code: 'JT8-11',
+    biome: 'citadel',
+    name: '灰烬之誓',
+    subtitle: 'OATH OF ASHES',
     width: 1160,
     height: 700,
     spawn: { x: 110, y: 350 },
@@ -489,13 +489,13 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
       { id: 'l11-e3', kind: 'lurker', pos: { x: 960, y: 170 } },
     ],
   },
-
-  // L12: Abyssal Finale
   {
     id: 'l12',
     index: 12,
-    name: '深渊终章',
-    subtitle: 'ABYSSAL FINALE',
+    code: 'JT8-12',
+    biome: 'citadel',
+    name: '终焉之炎',
+    subtitle: 'FINAL IGNITION',
     width: 1240,
     height: 760,
     spawn: { x: 110, y: 380 },
@@ -503,16 +503,13 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
     exitRadius: 30,
     walls: [
       ...borderWalls(1240, 760, 'l12'),
-      // Outer dividing walls
       wall('l12-w1', 320, 24, 320, 240, 'solid'),
       wall('l12-c1', 320, 240, 320, 360, 'crystal'),
       wall('l12-w2', 320, 360, 320, 520, 'solid'),
       wall('l12-w3', 320, 620, 320, 736, 'solid'),
-      // Inner sanctuary
       wall('l12-w4', 860, 24, 860, 270, 'solid'),
       wall('l12-g1', 860, 270, 860, 490, 'gate', 'g12'),
       wall('l12-w5', 860, 490, 860, 736, 'solid'),
-      // Angled reflectors
       wall('l12-r1', 470, 120, 720, 120, 'reflector'),
       wall('l12-r2', 470, 640, 720, 640, 'reflector'),
       wall('l12-r3', 590, 280, 590, 480, 'reflector'),

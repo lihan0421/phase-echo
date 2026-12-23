@@ -1,13 +1,14 @@
 :root {
-  --bg: #030712;
-  --panel: rgba(8, 15, 32, 0.82);
-  --panel-border: rgba(56, 189, 248, 0.24);
-  --cyan: #38bdf8;
-  --magenta: #f43f5e;
+  --bg: #090c12;
+  --panel: rgba(12, 14, 20, 0.88);
+  --panel-border: rgba(245, 158, 11, 0.34);
+  --cyan: #f59e0b;
+  --magenta: #e11d48;
   --gold: #fde047;
+  --ice: #38bdf8;
   --violet: #a78bfa;
   --teal: #2dd4bf;
-  --text: #f1f5f9;
+  --text: #f8fafc;
   --muted: #94a3b8;
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -115,14 +116,14 @@ body {
 
 .brand-title {
   margin: 0;
-  font-size: clamp(38px, 8vw, 58px);
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  background: linear-gradient(120deg, #e0f2fe 0%, #38bdf8 38%, #fde047 52%, #f43f5e 100%);
+  font-size: clamp(34px, 6.8vw, 52px);
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  background: linear-gradient(115deg, #fffbeb 0%, #fde047 38%, #f59e0b 65%, #e11d48 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  text-shadow: 0 0 36px rgba(56, 189, 248, 0.25);
+  filter: drop-shadow(0 4px 20px rgba(245, 158, 11, 0.35));
 }
 
 .brand-sub {
@@ -185,14 +186,93 @@ body {
 }
 
 .btn.primary {
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(56, 189, 248, 0.12));
-  border-color: rgba(56, 189, 248, 0.7);
-  box-shadow: 0 0 24px rgba(56, 189, 248, 0.18);
-  color: #e0f2fe;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.34), rgba(225, 29, 72, 0.16));
+  border-color: rgba(245, 158, 11, 0.85);
+  box-shadow: 0 0 26px rgba(245, 158, 11, 0.24);
+  color: #fffbeb;
+  position: relative;
+  overflow: hidden;
 }
 
 .btn.primary:hover {
-  box-shadow: 0 0 32px rgba(56, 189, 248, 0.32);
+  box-shadow: 0 0 34px rgba(245, 158, 11, 0.42);
+}
+
+/* Arknights Tactical Hazard Strip */
+.hazard-bar {
+  height: 5px;
+  width: 100%;
+  background: repeating-linear-gradient(
+    -45deg,
+    #f59e0b,
+    #f59e0b 8px,
+    #141418 8px,
+    #141418 16px
+  );
+  border-radius: 2px;
+  margin-bottom: 12px;
+  opacity: 0.9;
+}
+
+/* Talulah Operator Card in Battle HUD */
+.operator-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 11px 4px 4px;
+  background: rgba(10, 12, 18, 0.84);
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  border-radius: 10px;
+  backdrop-filter: blur(8px);
+}
+
+.operator-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  object-fit: cover;
+  object-position: center 15%;
+  border: 1px solid rgba(253, 224, 71, 0.7);
+}
+
+.operator-meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.operator-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  color: #f59e0b;
+  letter-spacing: 0.14em;
+}
+
+.operator-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.touch-btn.dash-btn {
+  width: 54px;
+  height: 54px;
+  border-color: rgba(253, 224, 71, 0.85);
+  color: #fef08a;
+  font-size: 11px;
+  background: rgba(245, 158, 11, 0.2);
+}
+
+.act-heading {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  color: #f59e0b;
+  margin: 14px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(245, 158, 11, 0.25);
+  display: flex;
+  justify-content: space-between;
 }
 
 .btn.endless {
@@ -619,12 +699,12 @@ body {
 
 .touch-cluster {
   position: absolute;
-  right: calc(18px + var(--safe-r));
-  bottom: calc(22px + var(--safe-b));
+  right: calc(16px + var(--safe-r));
+  bottom: calc(20px + var(--safe-b));
   display: grid;
-  grid-template-columns: auto auto;
+  grid-template-columns: auto auto auto;
   grid-template-rows: auto auto;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
   justify-items: center;
   pointer-events: none;

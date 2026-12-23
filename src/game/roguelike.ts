@@ -1,5 +1,5 @@
 import { dist } from './geometry';
-import type { DampenerZone, EnemyKind, HarmonicSwitch, LevelDef, Vec2, WallSegment } from './types';
+import type { BiomeId, DampenerZone, EnemyKind, HarmonicSwitch, LevelDef, Vec2, WallSegment } from './types';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -321,11 +321,16 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     });
   }
 
+  const biomes: BiomeId[] = ['tundra', 'chernobog', 'citadel'];
+  const biome = biomes[Math.floor((floorNumber - 1) / 2) % biomes.length];
+
   return {
     id: `endless-${floorNumber}-${actualSeed}`,
     index: floorNumber,
-    name: `回声深层 · B${floorNumber}`,
-    subtitle: `FLOOR ${floorNumber}`,
+    code: `IS-${floorNumber}`,
+    biome,
+    name: `黑蛇回廊 · 第 ${floorNumber} 层`,
+    subtitle: `FLOOR ${floorNumber} // ${biome.toUpperCase()}`,
     width,
     height,
     spawn,

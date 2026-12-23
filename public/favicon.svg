@@ -1,22 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
     <radialGradient id="bg" cx="50%" cy="50%" r="70%">
-      <stop offset="0%" stop-color="#0a1628"/>
-      <stop offset="100%" stop-color="#030712"/>
-    </radialGradient>
-    <radialGradient id="spark" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#fffbeb"/>
-      <stop offset="45%" stop-color="#fde047" stop-opacity="0.9"/>
-      <stop offset="100%" stop-color="#fde047" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#1e1518"/>
+      <stop offset="100%" stop-color="#090c12"/>
     </radialGradient>
   </defs>
   <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <circle cx="46" cy="64" r="32" fill="none" stroke="#38bdf8" stroke-width="4" opacity="0.95"/>
-  <circle cx="46" cy="64" r="19" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.45"/>
-  <circle cx="82" cy="64" r="32" fill="none" stroke="#f43f5e" stroke-width="4" opacity="0.95"/>
-  <circle cx="82" cy="64" r="19" fill="none" stroke="#f43f5e" stroke-width="2" opacity="0.45"/>
-  <circle cx="64" cy="38" r="11" fill="url(#spark)"/>
-  <circle cx="64" cy="90" r="11" fill="url(#spark)"/>
-  <circle cx="64" cy="38" r="3.5" fill="#fffbeb"/>
-  <circle cx="64" cy="90" r="3.5" fill="#fffbeb"/>
+  <circle cx="64" cy="64" r="46" fill="none" stroke="#f59e0b" stroke-width="5"/>
+  <circle cx="64" cy="64" r="36" fill="none" stroke="#e11d48" stroke-width="3" stroke-dasharray="10 7"/>
+  <polygon points="64,22 76,64 64,106 52,64" fill="#fde047" opacity="0.92"/>
+  <polygon points="64,34 71,64 64,94 57,64" fill="#fffbeb"/>
 </svg>

@@ -308,16 +308,20 @@ function toggleMute(): void {
 function updatePlayingHud(snap: HudSnapshot): void {
   const levelChip = document.getElementById('hud-level-name');
   if (levelChip) {
-    levelChip.textContent =
-      snap.mode === 'endless'
-        ? `B${snap.stats.floorNumber} · ${snap.levelName}`
-        : `${snap.levelIndex}/12 · ${snap.levelName}`;
+    levelChip.textContent = `${snap.levelCode} · ${snap.levelName}`;
   }
 
   const beaconChip = document.getElementById('hud-beacon-chip');
   if (beaconChip) {
     beaconChip.className = `hud-chip mono ${snap.beaconPhase === 1 ? 'phase-pos' : 'phase-neg'}`;
-    beaconChip.innerHTML = `信标 ${snap.beaconPhase === 1 ? '+' : '−'} · ${snap.beaconsReady}/${snap.maxBeacons}`;
+    beaconChip.innerHTML = `炎晶 ${snap.beaconPhase === 1 ? '+炽炎' : '−黑焰'} · ${snap.beaconsReady}/${snap.maxBeacons}`;
+  }
+
+  const dashChip = document.getElementById('hud-dash-chip');
+  if (dashChip) {
+    const ready = snap.dashCooldownPct <= 0.01;
+    dashChip.textContent = ready ? '⚡ 焰步就绪' : `焰步 ${Math.round((1 - snap.dashCooldownPct) * 100)}%`;
+    dashChip.style.opacity = ready ? '1' : '0.6';
   }
 
   const timeChip = document.getElementById('hud-time');
@@ -372,22 +376,23 @@ function renderUI(): void {
     uiRoot.innerHTML = `
       <div class="overlay">
         <div class="menu-hero-left">
-          <div class="brand-eyebrow">ACOUSTIC STEALTH · ANIME SCI-FI · ROGUELIKE</div>
-          <h1 class="brand-title">PhaseEcho</h1>
-          <div class="brand-sub">干 涉 声 呐 · 塞 壬 海 盆 档 案</div>
-          <p class="menu-tagline">在光线彻底熄灭的万米深渊，少女潜航员汐音与导航 AI 凛，以正反相声波干涉打破寂静，追寻零号回声的真相。</p>
+          <div class="brand-eyebrow">PRTS // TERMINAL // RHODES-URSUS ARCHIVE</div>
+          <h1 class="brand-title">明日方舟：灰烬回响</h1>
+          <div class="brand-sub">ARKNIGHTS · ASHES OF RESONANCE</div>
+          <p class="menu-tagline">以塔露拉为主角的 2.5D 声波共振潜行动作游戏。横跨乌萨斯雪原、切尔诺伯格废墟与核心城指挥塔，挥动燃烧之剑抵消或引爆源石共鸣。</p>
+          <div class="hazard-bar" style="max-width:300px"></div>
           <div class="menu-actions-left">
-            <button class="btn primary" id="btn-campaign">▶ 主线战役 · 12 章</button>
-            <button class="btn endless" id="btn-endless">∞ 无尽回声 · Roguelike</button>
+            <button class="btn primary" id="btn-campaign">▶ 作战行动 · JT8 主线 12 关</button>
+            <button class="btn endless" id="btn-endless">∞ 集成战略 · 黑蛇回廊</button>
             <div class="menu-secondary-row">
-              <button class="btn ghost" id="btn-story-archive">📖 剧情回放</button>
-              <button class="btn ghost" id="btn-guide">◎ 干涉图鉴</button>
+              <button class="btn ghost" id="btn-story-archive">📖 剧情档案</button>
+              <button class="btn ghost" id="btn-guide">◎ 战术指南</button>
             </div>
           </div>
           <div class="menu-stats" style="justify-content:flex-start;">
-            <span>主线 <strong>${completedCount}/12</strong></span>
-            <span>深渊纪录 <strong>B${save.endlessBestFloor}</strong></span>
-            <span>累计干涉 <strong>${save.totalInterferences}</strong></span>
+            <span>作战进度 <strong>${completedCount}/12</strong></span>
+            <span>黑蛇回廊 <strong>IS-${save.endlessBestFloor}</strong></span>
+            <span>累计共振 <strong>${save.totalInterferences}</strong></span>
           </div>
         </div>
       </div>
@@ -418,40 +423,54 @@ function renderUI(): void {
   }
 
   if (s === 'level_select') {
-    const cards = CAMPAIGN_LEVELS.map((lvl, idx) => {
-      const prog = save.levelProgress[lvl.id];
-      const unlocked = lvl.index <= save.unlockedLevel;
-      const done = Boolean(prog?.completed);
-      return `
-        <div class="level-card-wrap">
-          <button class="level-card ${done ? 'done' : ''}" data-idx="${idx}" ${unlocked ? '' : 'disabled'}>
-            <div class="level-num">
-              <span>CH.${String(lvl.index).padStart(2, '0')}</span>
-              <span>${done ? '★' : unlocked ? '○' : '🔒'}</span>
-            </div>
-            <div class="level-name">${lvl.name}</div>
-            <div class="level-meta">${prog?.bestTime != null ? formatTime(prog.bestTime) : lvl.subtitle}</div>
-          </button>
-          ${
-            unlocked
-              ? `<button class="story-mini-btn" data-story-idx="${idx}">📖 剧情回放</button>`
-              : ''
-          }
-        </div>
-      `;
-    }).join('');
+    const acts = [
+      { title: 'ACT I · 乌萨斯雪原', sub: 'TUNDRA OUTPOST', range: [0, 4] },
+      { title: 'ACT II · 切尔诺伯格废墟', sub: 'CHERNOBOG RUINS', range: [4, 8] },
+      { title: 'ACT III · 核心城指挥塔', sub: 'CORE CITADEL', range: [8, 12] },
+    ];
+    const sections = acts
+      .map((act) => {
+        const cards = CAMPAIGN_LEVELS.slice(act.range[0], act.range[1])
+          .map((lvl, localIdx) => {
+            const idx = act.range[0] + localIdx;
+            const prog = save.levelProgress[lvl.id];
+            const unlocked = lvl.index <= save.unlockedLevel;
+            const done = Boolean(prog?.completed);
+            return `
+              <div class="level-card-wrap">
+                <button class="level-card ${done ? 'done' : ''}" data-idx="${idx}" ${unlocked ? '' : 'disabled'}>
+                  <div class="level-num">
+                    <span>${lvl.code}</span>
+                    <span>${done ? '★★★' : unlocked ? '○' : '🔒'}</span>
+                  </div>
+                  <div class="level-name">${lvl.name}</div>
+                  <div class="level-meta">${prog?.bestTime != null ? formatTime(prog.bestTime) : lvl.subtitle}</div>
+                </button>
+                ${
+                  unlocked
+                    ? `<button class="story-mini-btn" data-story-idx="${idx}">📖 剧情回放</button>`
+                    : ''
+                }
+              </div>
+            `;
+          })
+          .join('');
+        return `<div class="act-heading"><span>${act.title}</span><span>${act.sub}</span></div><div class="level-grid">${cards}</div>`;
+      })
+      .join('');
 
     uiRoot.innerHTML = `
-      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-abyss.webp')">
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(9,12,18,0.78),rgba(9,12,18,0.88)),url('./assets/art/cg-chernobog.webp')">
         <div class="glass-panel wide">
+          <div class="hazard-bar"></div>
           <div class="panel-header">
             <div>
-              <div class="panel-sub">CAMPAIGN · 12 CHAPTERS</div>
-              <h2 class="panel-title">主线战役 · 塞壬海盆</h2>
+              <div class="panel-sub">OPERATION MAP · JT8-1 ~ JT8-12</div>
+              <h2 class="panel-title">作战选择 · 怒号光明</h2>
             </div>
             <button class="btn sm ghost" id="btn-back">← 返回</button>
           </div>
-          <div class="level-grid">${cards}</div>
+          ${sections}
         </div>
       </div>
     `;
@@ -501,7 +520,7 @@ function renderUI(): void {
       .join('');
 
     uiRoot.innerHTML = `
-      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-abyss.webp')">
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-chernobog.webp')">
         <div class="glass-panel wide">
           <div class="panel-header">
             <div>
@@ -536,7 +555,7 @@ function renderUI(): void {
 
   if (s === 'guide') {
     uiRoot.innerHTML = `
-      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-abyss.webp')">
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-chernobog.webp')">
         <div class="glass-panel wide">
           <div class="panel-header">
             <div>
@@ -554,39 +573,39 @@ function renderUI(): void {
                   <circle cx="48" cy="32" r="4" fill="#e0f2fe"/>
                 </svg>
               </div>
-              <h3>声呐显影</h3>
-              <p>发出正相 (+) 或反相 (−) 波照亮暗黑地形，但声音也会吸引寻声者与潜伏者。</p>
+              <h3>炽炎 / 黑焰波</h3>
+              <p>挥动塔露拉的炎刃发出正相(+)或反相(−)波动，照亮废墟地形，但声响也会惊动乌萨斯守卫。</p>
             </div>
             <div class="guide-card">
               <div class="guide-visual">
                 <svg width="96" height="64" viewBox="0 0 96 64">
-                  <circle cx="34" cy="32" r="20" fill="none" stroke="#38bdf8" stroke-width="2.2"/>
-                  <circle cx="62" cy="32" r="20" fill="none" stroke="#f43f5e" stroke-width="2.2" stroke-dasharray="5 3"/>
+                  <circle cx="34" cy="32" r="20" fill="none" stroke="#f59e0b" stroke-width="2.2"/>
+                  <circle cx="62" cy="32" r="20" fill="none" stroke="#e11d48" stroke-width="2.2" stroke-dasharray="5 3"/>
                   <circle cx="48" cy="32" r="12" fill="rgba(167,139,250,0.35)" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="3 3"/>
                   <text x="48" y="36" text-anchor="middle" fill="#ede9fe" font-size="12" font-weight="700">∅</text>
                 </svg>
               </div>
-              <h3>反相消音 (+ / −)</h3>
-              <p>正反两波交汇形成紫色静音盲区，让怪物失聪，你的脚步也会完全无声。</p>
+              <h3>寂灭盲区 (+ / −)</h3>
+              <p>正反两道波动交汇形成紫色寂灭领域，屏蔽敌方听觉并使其减速，你的脚步也将完全无声。</p>
             </div>
             <div class="guide-card">
               <div class="guide-visual">
                 <svg width="96" height="64" viewBox="0 0 96 64">
-                  <circle cx="34" cy="32" r="20" fill="none" stroke="#38bdf8" stroke-width="2.2"/>
-                  <circle cx="62" cy="32" r="20" fill="none" stroke="#38bdf8" stroke-width="2.2"/>
+                  <circle cx="34" cy="32" r="20" fill="none" stroke="#f59e0b" stroke-width="2.2"/>
+                  <circle cx="62" cy="32" r="20" fill="none" stroke="#f59e0b" stroke-width="2.2"/>
                   <circle cx="48" cy="17" r="7" fill="#fde047" opacity="0.85"/>
                   <circle cx="48" cy="47" r="7" fill="#fde047" opacity="0.85"/>
                   <circle cx="48" cy="17" r="2.5" fill="#fffbeb"/>
                   <circle cx="48" cy="47" r="2.5" fill="#fffbeb"/>
                 </svg>
               </div>
-              <h3>同相共振 (+ / +)</h3>
-              <p>两道同相波（或借反射壁、守卫波）叠加迸发冲击波，震碎晶墙、开闸门、眩晕敌人。</p>
+              <h3>焚烬爆发 (+ / +)</h3>
+              <p>同相波动（或借法术棱镜反射、炮术师法阵）叠加迸发爆发冲击，震碎晶簇、开启防爆闸门、眩晕敌人。</p>
             </div>
           </div>
           <div class="controls-summary">
-            <div><strong>Mac / 键鼠：</strong><span class="kbd">WASD</span> 移动 · <span class="kbd">Shift</span> 静步 · <span class="kbd">Space</span> 正相(+) · <span class="kbd">F / 右键</span> 反相(−) · <strong>左键拖曳</strong> 慢动作抛信标 · <span class="kbd">R / Tab</span> 切换信标相位</div>
-            <div><strong>iPhone / 触屏：</strong>左半屏拖曳虚拟摇杆（内圈静步）· 右下角点击 <strong>+</strong> / <strong>−</strong> 发波 · 按住拖曳 <strong>信标</strong> 慢动作瞄准抛出（轻点脚下投放）</div>
+            <div><strong>Mac / 键鼠：</strong><span class="kbd">WASD</span> 移动 · <span class="kbd">Shift</span> 静步 · <span class="kbd">Space</span> +炽炎 · <span class="kbd">F / 右键</span> −黑焰 · <span class="kbd">C</span> 焰步闪避 · <strong>左键拖曳</strong> 慢动作抛炎晶信标 · <span class="kbd">R</span> 切相</div>
+            <div><strong>iPhone / 触屏：</strong>左半屏虚拟摇杆（内圈静步）· 右下角 <strong>+</strong> / <strong>−</strong> 挥剑 · <strong>焰步</strong> 闪避 · 按住拖曳 <strong>炎晶</strong> 慢动作瞄准抛出</div>
           </div>
         </div>
       </div>
@@ -625,19 +644,21 @@ function renderUI(): void {
           <div class="joy-base" id="joy-base" style="display:none"><div class="joy-inner"></div></div>
           <div class="joy-knob" id="joy-knob" style="display:none"></div>
           <div class="touch-cluster">
+            <button class="touch-btn dash-btn" id="touch-dash">焰步<small>闪避</small></button>
             <button class="touch-btn phase-toggle" id="touch-phase-toggle">+</button>
-            <button class="touch-btn beacon-btn" id="touch-beacon">信标<small>拖曳瞄准</small></button>
-            <button class="touch-btn pulse-neg" id="touch-neg">−<small>反相</small></button>
-            <button class="touch-btn pulse-pos" id="touch-pos">+<small>正相</small></button>
+            <button class="touch-btn beacon-btn" id="touch-beacon">炎晶<small>拖曳瞄准</small></button>
+            <button class="touch-btn pulse-neg" id="touch-neg">−<small>黑焰</small></button>
+            <button class="touch-btn pulse-pos" id="touch-pos">+<small>炽炎</small></button>
           </div>
         </div>
       `
       : `
         <div class="hud-keystrip">
           <span><span class="kbd">WASD</span> 移动</span>
-          <span><span class="kbd">Space</span> +波</span>
-          <span><span class="kbd">F</span> −波</span>
-          <span><span class="kbd">左键拖曳</span> 信标</span>
+          <span><span class="kbd">Space</span> +炽炎</span>
+          <span><span class="kbd">F</span> −黑焰</span>
+          <span><span class="kbd">C</span> 焰步闪避</span>
+          <span><span class="kbd">左键拖曳</span> 炎晶信标</span>
           <span><span class="kbd">R</span> 切相</span>
         </div>
       `;
@@ -645,11 +666,18 @@ function renderUI(): void {
     uiRoot.innerHTML = `
       <div class="hud-top">
         <div class="hud-group">
-          <div class="hud-chip" id="hud-level-name">—</div>
+          <div class="operator-chip">
+            <img class="operator-avatar" src="./assets/art/char-talulah.webp" alt="塔露拉" />
+            <div class="operator-meta">
+              <span class="operator-code">TALULAH</span>
+              <span class="operator-name" id="hud-level-name">—</span>
+            </div>
+          </div>
           <div class="hud-chip mono" id="hud-time">0:00.0</div>
-          <div class="hud-chip mono phase-pos" id="hud-beacon-chip">信标 + · 1/1</div>
-          <div class="hud-chip status-shield" id="hud-shield" style="display:none">⬡ 护盾</div>
-          <div class="hud-chip status-null" id="hud-null" style="display:none">∅ 绝对静音</div>
+          <div class="hud-chip mono phase-pos" id="hud-beacon-chip">炎晶 +炽炎 · 1/1</div>
+          <div class="hud-chip mono" id="hud-dash-chip">⚡ 焰步就绪</div>
+          <div class="hud-chip status-shield" id="hud-shield" style="display:none">⬡ 残盾</div>
+          <div class="hud-chip status-null" id="hud-null" style="display:none">∅ 寂灭领域</div>
         </div>
         <div class="hud-group">
           <button class="hud-btn" id="hud-mute" title="静音切换">${save.muted ? '🔇' : '🔊'}</button>
@@ -670,6 +698,13 @@ function renderUI(): void {
     if (touch) {
       joyBaseEl = document.getElementById('joy-base') as HTMLDivElement | null;
       joyKnobEl = document.getElementById('joy-knob') as HTMLDivElement | null;
+
+      document.getElementById('touch-dash')?.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        sound.unlock();
+        engine.triggerEmberDash();
+      });
 
       document.getElementById('touch-pos')?.addEventListener('pointerdown', (e) => {
         e.preventDefault();
