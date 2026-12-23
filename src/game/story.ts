@@ -6,6 +6,7 @@ export interface CharacterDef {
   codename: string;
   accent: string;
   portrait?: string;
+  avatar?: string;
 }
 
 export interface StoryLine {
@@ -37,6 +38,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     codename: 'TALULAH',
     accent: '#f59e0b',
     portrait: './assets/art/char-talulah.webp',
+    avatar: './assets/art/avatar-talulah.webp',
   },
   frostnova: {
     id: 'frostnova',
@@ -44,6 +46,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     codename: 'FROSTNOVA',
     accent: '#38bdf8',
     portrait: './assets/art/char-frostnova.webp',
+    avatar: './assets/art/avatar-frostnova.webp',
   },
   snake: {
     id: 'snake',

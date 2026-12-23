@@ -79,8 +79,9 @@ function showCommsBark(barkId: string): void {
   el.id = 'comms-toast';
   el.className = 'comms-toast';
   el.style.setProperty('--comms-color', ch.accent);
+  const avatarSrc = ch.avatar ?? ch.portrait;
   el.innerHTML = `
-    ${ch.portrait ? `<img class="comms-avatar" src="${ch.portrait}" alt="${ch.name}" />` : ''}
+    ${avatarSrc ? `<img class="comms-avatar" src="${avatarSrc}" alt="${ch.name}" />` : ''}
     <div class="comms-body">
       <div class="comms-head">
         <span>${ch.name}</span>
@@ -667,7 +668,7 @@ function renderUI(): void {
       <div class="hud-top">
         <div class="hud-group">
           <div class="operator-chip">
-            <img class="operator-avatar" src="./assets/art/char-talulah.webp" alt="塔露拉" />
+            <img class="operator-avatar" src="./assets/art/avatar-talulah.webp" alt="塔露拉" />
             <div class="operator-meta">
               <span class="operator-code">TALULAH</span>
               <span class="operator-name" id="hud-level-name">—</span>

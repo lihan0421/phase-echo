@@ -388,15 +388,26 @@ export function drawTalulahSprite(
   ctx.fill();
   ctx.restore();
 
-  // Flowing back silver-white hair
+  // Flowing ash-silver hair & tattered crimson scarf ribbon behind her
   ctx.fillStyle = '#cbd5e1';
   ctx.beginPath();
   ctx.moveTo(-9, -22 - bob);
-  ctx.quadraticCurveTo(-15 - sway * 0.4, -10 - bob, -12 - sway * 0.6, -1 - bob * 0.5);
-  ctx.lineTo(8, -4 - bob * 0.5);
+  ctx.quadraticCurveTo(-15 - sway * 0.4, -10 - bob, -13 - sway * 0.65, -2 - bob * 0.4);
+  ctx.lineTo(8, -4 - bob * 0.4);
   ctx.lineTo(10, -22 - bob);
   ctx.closePath();
   ctx.fill();
+
+  // Signature floating crimson-red ribbon from her coat collar
+  ctx.save();
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-5, -18 - bob);
+  ctx.quadraticCurveTo(-16, -24 + sway * 0.6 - bob, -23 - sway * 0.4, -17 + sway - bob);
+  ctx.stroke();
+  ctx.restore();
 
   // Animated walking boots
   ctx.fillStyle = '#111827';
@@ -405,113 +416,129 @@ export function drawTalulahSprite(
   ctx.roundRect(1 + stride * 0.45, -3, 5.5, 7, 2);
   ctx.fill();
 
-  // Billowing black-and-crimson Reunion leader coat
-  ctx.fillStyle = '#15151e';
+  // Official black aristocratic dress/coat with billowing red-lined tails
+  ctx.fillStyle = '#14141c';
   ctx.beginPath();
-  ctx.moveTo(-10 - sway * 0.25, -2 - bob * 0.3);
+  ctx.moveTo(-12 - sway * 0.3, -1 - bob * 0.3);
   ctx.lineTo(-7, -19 - bob);
   ctx.lineTo(7, -19 - bob);
-  ctx.lineTo(10, -2 - bob * 0.3);
+  ctx.lineTo(11, -1 - bob * 0.3);
+  ctx.lineTo(6, -4 - bob * 0.3);
+  ctx.lineTo(2, -1 - bob * 0.3);
+  ctx.lineTo(-4, -4 - bob * 0.3);
   ctx.closePath();
   ctx.fill();
-  // Crimson inner trim & gold clasp
-  ctx.strokeStyle = '#e11d48';
-  ctx.lineWidth = 1.6;
+  // Red inner coat lining
+  ctx.strokeStyle = '#b91c1c';
+  ctx.lineWidth = 1.8;
   ctx.beginPath();
-  ctx.moveTo(-8, -3 - bob * 0.3);
-  ctx.lineTo(-4, -18 - bob);
-  ctx.moveTo(8, -3 - bob * 0.3);
-  ctx.lineTo(4, -18 - bob);
+  ctx.moveTo(-9, -2.5 - bob * 0.3);
+  ctx.lineTo(-4.5, -18 - bob);
+  ctx.moveTo(9, -2.5 - bob * 0.3);
+  ctx.lineTo(4.5, -18 - bob);
   ctx.stroke();
-  // White collar & gold emblem
+  // Crisp white collared shirt & red/black ascot tie
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
-  ctx.moveTo(-4.5, -19 - bob);
-  ctx.lineTo(0, -14 - bob);
-  ctx.lineTo(4.5, -19 - bob);
+  ctx.moveTo(-5, -19.5 - bob);
+  ctx.lineTo(0, -13 - bob);
+  ctx.lineTo(5, -19.5 - bob);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = '#f59e0b';
+  ctx.fillStyle = '#dc2626';
   ctx.beginPath();
-  ctx.arc(0, -12 - bob, 1.8, 0, Math.PI * 2);
+  ctx.moveTo(-1.8, -18.5 - bob);
+  ctx.lineTo(1.8, -18.5 - bob);
+  ctx.lineTo(2.4, -12.5 - bob);
+  ctx.lineTo(0, -10.5 - bob);
+  ctx.lineTo(-2.4, -12.5 - bob);
+  ctx.closePath();
   ctx.fill();
 
-  // SD Chibi Head (pale warm skin)
-  ctx.fillStyle = '#fce7dc';
+  // SD Chibi Head (pale warm complexion)
+  ctx.fillStyle = '#fcece4';
   ctx.beginPath();
   ctx.arc(0.5, -25 - bob, 10.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Golden-amber dragon eyes
-  ctx.fillStyle = '#b45309';
+  // Striking orange-amber Draco eyes
+  ctx.fillStyle = '#ea580c';
   ctx.beginPath();
-  ctx.ellipse(-2.5, -24.5 - bob, 1.8, 2.2, 0, 0, Math.PI * 2);
-  ctx.ellipse(4.8, -24.5 - bob, 1.8, 2.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(-2.5, -24.3 - bob, 1.9, 2.1, 0, 0, Math.PI * 2);
+  ctx.ellipse(4.8, -24.3 - bob, 1.9, 2.1, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#fef08a';
   ctx.beginPath();
-  ctx.arc(-2.1, -25.1 - bob, 0.85, 0, Math.PI * 2);
-  ctx.arc(5.2, -25.1 - bob, 0.85, 0, Math.PI * 2);
+  ctx.arc(-2.1, -24.9 - bob, 0.85, 0, Math.PI * 2);
+  ctx.arc(5.2, -24.9 - bob, 0.85, 0, Math.PI * 2);
   ctx.fill();
 
-  // Silver-white anime hair crown & bangs
-  ctx.fillStyle = '#f1f5f9';
+  // Ash-silver hair with distinct face-framing side intakes
+  ctx.fillStyle = '#e5e7eb';
   ctx.beginPath();
-  ctx.arc(0, -27.5 - bob, 10.8, Math.PI * 0.92, Math.PI * 2.08);
-  ctx.lineTo(9.5, -22 - bob);
-  ctx.lineTo(6.2, -26.8 - bob);
-  ctx.lineTo(2.4, -22.2 - bob);
+  ctx.arc(0, -27.5 - bob, 10.9, Math.PI * 0.9, Math.PI * 2.1);
+  ctx.lineTo(10.8, -18.5 - bob); // right intake
+  ctx.lineTo(7.4, -22.5 - bob);
+  ctx.lineTo(5.8, -26.8 - bob);
+  ctx.lineTo(2.2, -21.8 - bob);
   ctx.lineTo(-1.8, -27.2 - bob);
-  ctx.lineTo(-5.8, -21.8 - bob);
-  ctx.lineTo(-9.5, -23.5 - bob);
+  ctx.lineTo(-5.8, -21.6 - bob);
+  ctx.lineTo(-7.8, -23.0 - bob);
+  ctx.lineTo(-10.8, -18.5 - bob); // left intake
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 0.8;
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = 0.85;
   ctx.stroke();
 
-  // Iconic curved black Draco dragon horns
-  ctx.strokeStyle = '#18181b';
-  ctx.lineWidth = 3.2;
-  ctx.lineCap = 'round';
+  // Sleek slender swept-back black Draco dragon horns (matching official silhouette!)
+  ctx.fillStyle = '#18181b';
   ctx.beginPath();
-  ctx.moveTo(-6, -33 - bob);
-  ctx.quadraticCurveTo(-13, -38 - bob, -10, -44 - bob);
-  ctx.moveTo(6.5, -33 - bob);
-  ctx.quadraticCurveTo(13.5, -38 - bob, 10.5, -44 - bob);
-  ctx.stroke();
-  // Subtle fiery horn edge highlight
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
-  ctx.lineWidth = 0.9;
+  ctx.moveTo(-4.5, -33.5 - bob);
+  ctx.lineTo(-11.5, -46.5 - bob);
+  ctx.lineTo(-8.0, -34.0 - bob);
+  ctx.closePath();
+  ctx.moveTo(4.8, -33.5 - bob);
+  ctx.lineTo(12.2, -46.5 - bob);
+  ctx.lineTo(8.2, -34.0 - bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 0.85;
   ctx.beginPath();
-  ctx.moveTo(-10, -43 - bob);
-  ctx.quadraticCurveTo(-11.5, -38 - bob, -7.5, -34.5 - bob);
-  ctx.moveTo(10.5, -43 - bob);
-  ctx.quadraticCurveTo(12, -38 - bob, 8, -34.5 - bob);
+  ctx.moveTo(-9.2, -42.5 - bob);
+  ctx.lineTo(-6.2, -34.5 - bob);
+  ctx.moveTo(9.8, -42.5 - bob);
+  ctx.lineTo(6.4, -34.5 - bob);
   ctx.stroke();
 
-  // Burning Sword (炎刃)
+  // Ornate Originium Longsword (silver-black blade with crimson fuller)
   ctx.save();
   ctx.translate(9, -12 - bob);
   const swingProg = castTimer > 0 ? 1 - castTimer / 0.28 : 0;
-  const swordAngle = castTimer > 0 ? -1.4 + swingProg * 2.9 : -0.45 + Math.sin(time * 3) * 0.08;
+  const swordAngle = castTimer > 0 ? -1.4 + swingProg * 2.9 : -0.35 + Math.sin(time * 3) * 0.08;
   ctx.rotate(swordAngle);
   const bladeColor = castPhase === -1 && castTimer > 0 ? '#f43f5e' : '#f59e0b';
   ctx.shadowColor = bladeColor;
-  ctx.shadowBlur = castTimer > 0 ? 18 : 10;
+  ctx.shadowBlur = castTimer > 0 ? 18 : 8;
   // Crossguard
-  ctx.fillStyle = '#eab308';
-  ctx.fillRect(-3.5, -2, 7, 2.5);
-  // Glowing blade
-  ctx.fillStyle = '#fffbeb';
+  ctx.fillStyle = '#27272a';
+  ctx.fillRect(-4.5, -2.5, 9, 2.8);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(-1.5, -2.2, 3, 2.2);
+  // Long straight metallic blade
+  ctx.fillStyle = '#e2e8f0';
   ctx.beginPath();
-  ctx.moveTo(-1.4, -2);
-  ctx.lineTo(0, -24);
-  ctx.lineTo(1.8, -2);
+  ctx.moveTo(-1.8, -2.5);
+  ctx.lineTo(0, -28);
+  ctx.lineTo(1.8, -2.5);
   ctx.closePath();
   ctx.fill();
   ctx.strokeStyle = bladeColor;
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(0, -3);
+  ctx.lineTo(0, -24);
   ctx.stroke();
   ctx.restore();
 
