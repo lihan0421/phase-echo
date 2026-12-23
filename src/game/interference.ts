@@ -14,6 +14,7 @@ import type {
   InterferenceEvents,
   NullZone,
   RelicModifiers,
+  ResonancePylon,
   ShockBurst,
   Vec2,
   WallSegment,
@@ -137,6 +138,8 @@ export function applyShockBurst(
   enemies: Enemy[],
   modifiers: RelicModifiers,
   events: InterferenceEvents,
+  pylons: ResonancePylon[] = [],
+  bossDmgMult = 1,
 ): void {
   // Shatter fragile crystal walls
   for (let i = 0; i < walls.length; i++) {
@@ -170,22 +173,42 @@ export function applyShockBurst(
     }
   }
 
-  // Stun enemies in blast radius
+  // Activate Resonance Pylons
+  for (let i = 0; i < pylons.length; i++) {
+    const p = pylons[i];
+    if (p.activated) continue;
+    if (dist(burst.pos, p.pos) <= burst.radius + p.radius + 6) {
+      p.activated = true;
+      p.charge = 1;
+      p.illumination = 1;
+      events.activatedPylons.push(p);
+    }
+  }
+
+  // Stun regular enemies or damage Bosses in blast radius
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     const d = dist(burst.pos, e.pos);
     if (d <= burst.radius + e.radius) {
-      e.stunTimer = Math.max(e.stunTimer, 3.5 + modifiers.stunBonus);
-      e.state = 'stunned';
       e.illumination = 1;
       e.hitFlash = 1;
-      e.targetPos = null;
-      // Gentle radial knockback
-      if (d > 1) {
-        const nx = (e.pos.x - burst.pos.x) / d;
-        const ny = (e.pos.y - burst.pos.y) / d;
-        e.vel.x = nx * 170;
-        e.vel.y = ny * 170;
+      if (e.isBoss) {
+        const dmg = Math.max(1, Math.round(14 * burst.power * bossDmgMult));
+        e.hp = Math.max(0, e.hp - dmg);
+        e.stunTimer = Math.max(e.stunTimer, 0.55);
+        if (e.hp <= e.maxHp * 0.5 && e.phase === 1) {
+          e.phase = 2;
+        }
+      } else {
+        e.stunTimer = Math.max(e.stunTimer, 3.5 + modifiers.stunBonus);
+        e.state = 'stunned';
+        e.targetPos = null;
+        if (d > 1) {
+          const nx = (e.pos.x - burst.pos.x) / d;
+          const ny = (e.pos.y - burst.pos.y) / d;
+          e.vel.x = nx * 170;
+          e.vel.y = ny * 170;
+        }
       }
       events.stunnedEnemies.push(e);
     }
@@ -202,6 +225,10 @@ export function processWaveInterference(
   shockBursts: ShockBurst[],
   modifiers: RelicModifiers,
   state: InterferenceState,
+  pylons: ResonancePylon[] = [],
+  talentNullMult = 1,
+  talentShockMult = 1,
+  bossDmgMult = 1,
 ): InterferenceEvents {
   const events: InterferenceEvents = {
     newNullZones: [],
@@ -209,6 +236,7 @@ export function processWaveInterference(
     reflectedWaves: [],
     brokenCrystals: [],
     activatedSwitches: [],
+    activatedPylons: [],
     stunnedEnemies: [],
     deafenedEnemies: [],
   };
@@ -228,14 +256,12 @@ export function processWaveInterference(
       const w2 = waves[j];
       if (w2.isFootstep || w2.energy < 0.2) continue;
 
-      // Skip immediate reflection birth overlap, but allow genuine self-interference once traveled!
       const isParentChild = w1.parentWaveId === w2.id || w2.parentWaveId === w1.id;
       if (isParentChild) {
         const child = w1.parentWaveId === w2.id ? w1 : w2;
         if (child.radius < 22) continue;
       }
 
-      // Skip if both are reflected from the exact same parent wave AND same wall
       if (
         w1.parentWaveId !== undefined &&
         w1.parentWaveId === w2.parentWaveId &&
@@ -254,17 +280,14 @@ export function processWaveInterference(
       for (let pi = 0; pi < points.length; pi++) {
         const pt = points[pi];
 
-        // Suppress interference buried inside acoustic dampener foam
         if (isPointInDampener(pt, dampeners)) continue;
-
         if (!recordSpot(state, pairKey, pt, 42)) continue;
 
         if (w1.phase !== w2.phase) {
           // Destructive Interference -> Null Zone (Silence)
-          const radius = 78 * (1 + (modifiers.nullDurationMult - 1) * 0.25);
-          const maxTtl = 3.4 * modifiers.nullDurationMult;
+          const radius = 78 * (1 + (modifiers.nullDurationMult * talentNullMult - 1) * 0.25);
+          const maxTtl = 3.4 * modifiers.nullDurationMult * talentNullMult;
 
-          // Merge if overlapping an existing null zone closely
           let merged = false;
           for (let k = 0; k < nullZones.length; k++) {
             const nz = nullZones[k];
@@ -289,12 +312,11 @@ export function processWaveInterference(
             events.newNullZones.push(nz);
           }
 
-          // Immediately deafen any enemy caught in the null zone
           for (let ei = 0; ei < enemies.length; ei++) {
             const e = enemies[ei];
             if (dist(pt, e.pos) <= radius + e.radius) {
-              e.deafTimer = Math.max(e.deafTimer, maxTtl * 0.8);
-              if (e.state !== 'stunned') {
+              e.deafTimer = Math.max(e.deafTimer, maxTtl * (e.isBoss ? 0.35 : 0.8));
+              if (e.state !== 'stunned' && !e.isBoss) {
                 e.state = 'deafened';
                 e.targetPos = null;
               }
@@ -303,7 +325,7 @@ export function processWaveInterference(
           }
         } else {
           // Constructive Interference -> Resonance Shock Burst
-          const burstRadius = 86 * modifiers.shockRadiusMult;
+          const burstRadius = 86 * modifiers.shockRadiusMult * talentShockMult;
           const burst: ShockBurst = {
             id: state.nextShockId++,
             pos: { x: pt.x, y: pt.y },
@@ -314,7 +336,7 @@ export function processWaveInterference(
           };
           shockBursts.push(burst);
           events.newShockBursts.push(burst);
-          applyShockBurst(burst, walls, switches, enemies, modifiers, events);
+          applyShockBurst(burst, walls, switches, enemies, modifiers, events, pylons, bossDmgMult);
         }
       }
     }

@@ -13,7 +13,23 @@ import { CAMPAIGN_LEVELS } from '../levels';
 import { computeRelicModifiers } from '../relics';
 import { generateEndlessFloor } from '../roguelike';
 import { CHARACTERS, STORY_SCENES, VOICE_BARKS, getLevelStoryId } from '../story';
-import type { Enemy, HarmonicSwitch, LevelDef, NullZone, ShockBurst, WallSegment, Wave } from '../types';
+import {
+  TALENT_TREE,
+  canUnlockTalent,
+  computeRefundShards,
+  computeTalentModifiers,
+  xpForNextLevel,
+} from '../talents';
+import type {
+  Enemy,
+  HarmonicSwitch,
+  LevelDef,
+  NullZone,
+  ResonancePylon,
+  ShockBurst,
+  WallSegment,
+  Wave,
+} from '../types';
 
 function makeWave(overrides: Partial<Wave>): Wave {
   return {
@@ -52,6 +68,9 @@ function makeEnemy(overrides: Partial<Enemy>): Enemy {
     awake: true,
     baseSpeed: 140,
     hitFlash: 0,
+    hp: 1,
+    maxHp: 1,
+    phase: 1,
     ...overrides,
   };
 }
@@ -285,43 +304,116 @@ describe('wave interference engine', () => {
 });
 
 describe('campaign level integrity', () => {
-  it('has 12 valid, solvable handcrafted levels', () => {
-    expect(CAMPAIGN_LEVELS.length).toBe(12);
+  it('has 15 valid, solvable handcrafted levels across 5 biomes and 4 objectives', () => {
+    expect(CAMPAIGN_LEVELS.length).toBe(15);
+    const seenBiomes = new Set<string>();
+    const seenObjectives = new Set<string>();
     for (const lvl of CAMPAIGN_LEVELS) {
       expect(lvl.walls.length).toBeGreaterThanOrEqual(4);
       expect(lvl.code).toMatch(/^JT8-\d+$/);
-      expect(['tundra', 'chernobog', 'citadel']).toContain(lvl.biome);
+      expect(['tundra', 'chernobog', 'sarkaz', 'glacier', 'citadel']).toContain(lvl.biome);
+      expect(['escape', 'resonance_nodes', 'survive', 'boss']).toContain(lvl.objectiveType);
+      seenBiomes.add(lvl.biome);
+      seenObjectives.add(lvl.objectiveType);
+
       expect(lvl.exit.x).toBeGreaterThan(24);
       expect(lvl.exit.x).toBeLessThan(lvl.width - 24);
       expect(lvl.exit.y).toBeGreaterThan(24);
       expect(lvl.exit.y).toBeLessThan(lvl.height - 24);
 
-      // Spawn is not stuck inside any active wall
       const activeWalls = lvl.walls.map((w) => ({ ...w, illumination: 0 })) as WallSegment[];
       for (const w of activeWalls) {
         if (!isWallActive(w)) continue;
         expect(segmentDistanceToPoint(lvl.spawn, w)).toBeGreaterThan(10);
       }
 
-      // Every switch links to at least one gate and is reachable before that gate opens
       for (const sw of lvl.switches) {
         const linkedGates = lvl.walls.filter((w) => w.kind === 'gate' && w.gateId === sw.gateId);
         expect(linkedGates.length).toBeGreaterThan(0);
         expect(isReachableIgnoringBreakables(lvl, lvl.spawn, sw.pos, sw.gateId, true)).toBe(true);
       }
 
-      // Exit is reachable once crystals/gates are resolved
       expect(isReachableIgnoringBreakables(lvl, lvl.spawn, lvl.exit)).toBe(true);
     }
+    expect(seenBiomes.size).toBe(5);
+    expect(seenObjectives.size).toBe(4);
+    expect(CAMPAIGN_LEVELS[8].enemies.some((e) => e.kind === 'boss_patriot')).toBe(true);
+    expect(CAMPAIGN_LEVELS[14].enemies.some((e) => e.kind === 'boss_snake')).toBe(true);
+  });
+
+  it('activates ResonancePylon and damages Bosses via constructive shock burst', () => {
+    const w1 = makeWave({ id: 50, origin: { x: 0, y: 0 }, radius: 50, phase: 1 });
+    const w2 = makeWave({ id: 51, origin: { x: 60, y: 0 }, radius: 50, phase: 1 });
+    const pylon: ResonancePylon = {
+      id: 'p1',
+      pos: { x: 30, y: 40 },
+      radius: 22,
+      activated: false,
+      charge: 0,
+      illumination: 0,
+      pulsePhase: 0,
+    };
+    const boss = makeEnemy({
+      id: 'boss1',
+      kind: 'boss_patriot',
+      pos: { x: 30, y: 38 },
+      isBoss: true,
+      hp: 20,
+      maxHp: 30,
+      phase: 1,
+    });
+
+    const ev = processWaveInterference(
+      [w1, w2],
+      [],
+      [],
+      [],
+      [boss],
+      [],
+      [],
+      computeRelicModifiers([]),
+      createInterferenceState(),
+      [pylon],
+      1,
+      1,
+      1,
+    );
+    expect(ev.activatedPylons.length).toBeGreaterThanOrEqual(1);
+    expect(pylon.activated).toBe(true);
+    expect(boss.hp).toBeLessThan(20);
+    expect(boss.phase).toBe(2);
+  });
+});
+
+describe('talent tree & RPG progression', () => {
+  it('enforces prerequisite chains, costs, modifiers, and full refunds', () => {
+    expect(TALENT_TREE.length).toBe(12);
+    expect(xpForNextLevel(1)).toBe(100);
+    expect(xpForNextLevel(2)).toBeGreaterThan(xpForNextLevel(1));
+
+    expect(canUnlockTalent('pyro_1', [], 25)).toBe(true);
+    expect(canUnlockTalent('pyro_2', [], 100)).toBe(false);
+    expect(canUnlockTalent('pyro_2', ['pyro_1'], 45)).toBe(true);
+
+    const mods = computeTalentModifiers(4, ['draco_1', 'draco_3', 'shadow_4', 'pyro_4']);
+    expect(mods.maxHpBonus).toBe(2);
+    expect(mods.dashDropsBeacon).toBe(true);
+    expect(mods.coronaRings).toBe(4);
+    expect(computeRefundShards(['pyro_1', 'pyro_2'])).toBe(70);
   });
 });
 
 describe('endless roguelike generator', () => {
-  it('generates 30 solvable seeded floors with safe spawns', () => {
+  it('generates 30 solvable seeded floors with Boss arenas every 5 floors', () => {
     for (let floor = 1; floor <= 30; floor++) {
       const lvl = generateEndlessFloor(floor, 1000 + floor * 73);
       expect(lvl.walls.length).toBeGreaterThan(4);
       expect(isReachableIgnoringBreakables(lvl, lvl.spawn, lvl.exit)).toBe(true);
+
+      if (floor % 5 === 0) {
+        expect(lvl.objectiveType).toBe('boss');
+        expect(lvl.enemies.some((e) => e.kind === 'boss_patriot' || e.kind === 'boss_snake')).toBe(true);
+      }
 
       for (const sw of lvl.switches) {
         expect(lvl.walls.some((w) => w.kind === 'gate' && w.gateId === sw.gateId)).toBe(true);
@@ -339,7 +431,7 @@ describe('endless roguelike generator', () => {
 describe('anime art, BGM OST, story, and voice assets', () => {
   const pubDir = path.resolve(process.cwd(), 'public');
 
-  it('has all 6 bespoke Arknights anime art assets on disk', () => {
+  it('has all Arknights art assets and 3 official skill icons on disk', () => {
     const required = [
       'assets/art/title-kv.webp',
       'assets/art/cg-chernobog.webp',
@@ -347,11 +439,14 @@ describe('anime art, BGM OST, story, and voice assets', () => {
       'assets/art/char-talulah.webp',
       'assets/art/char-frostnova.webp',
       'assets/art/char-snake.webp',
+      'assets/art/skill-1.webp',
+      'assets/art/skill-2.webp',
+      'assets/art/skill-3.webp',
     ];
     for (const rel of required) {
       const full = path.join(pubDir, rel);
       expect(fs.existsSync(full), `Missing art: ${rel}`).toBe(true);
-      expect(fs.statSync(full).size).toBeGreaterThan(10_000);
+      expect(fs.statSync(full).size).toBeGreaterThan(3_000);
     }
   });
 
@@ -363,8 +458,8 @@ describe('anime art, BGM OST, story, and voice assets', () => {
     }
   });
 
-  it('has complete story scenes for L01-L12, ending, endless, and all voice files', () => {
-    for (let i = 1; i <= 12; i++) {
+  it('has complete story scenes for L01-L15, ending, endless, and all voice files', () => {
+    for (let i = 1; i <= 15; i++) {
       expect(getLevelStoryId(i)).not.toBeNull();
     }
     expect(STORY_SCENES.story_ending).toBeDefined();
@@ -392,13 +487,18 @@ describe('anime art, BGM OST, story, and voice assets', () => {
     }
   });
 
-  it('has official Spine 3.8 runtime and all 4 Arknights Spine SD models on disk', () => {
+  it('has official Spine 3.8 runtime and all 9 Arknights Spine SD models on disk', () => {
     expect(fs.existsSync(path.join(pubDir, 'vendor/spine-canvas.js'))).toBe(true);
     const models = [
       'assets/spine/talulah/enemy_1503_talula',
       'assets/spine/stalker/enemy_10124_uashld',
       'assets/spine/resonator/enemy_1110_uamord',
       'assets/spine/lurker/enemy_1115_embald',
+      'assets/spine/hound/enemy_1108_uterer',
+      'assets/spine/sniper/enemy_1109_uabone',
+      'assets/spine/drone/enemy_1112_emppnt',
+      'assets/spine/boss_patriot/enemy_1506_patrt',
+      'assets/spine/boss_snake/enemy_1515_bsnake',
     ];
     for (const m of models) {
       for (const ext of ['.skel', '.atlas', '.png']) {

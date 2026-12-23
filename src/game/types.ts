@@ -93,7 +93,15 @@ export interface ShockBurst {
   power: number;
 }
 
-export type EnemyKind = 'stalker' | 'resonator' | 'lurker';
+export type EnemyKind =
+  | 'stalker'
+  | 'resonator'
+  | 'lurker'
+  | 'hound'
+  | 'sniper'
+  | 'drone'
+  | 'boss_patriot'
+  | 'boss_snake';
 
 export type EnemyState = 'idle' | 'patrol' | 'alert' | 'chase' | 'stunned' | 'deafened';
 
@@ -117,6 +125,66 @@ export interface Enemy {
   awake: boolean;
   baseSpeed: number;
   hitFlash: number;
+  hp: number;
+  maxHp: number;
+  phase: 1 | 2;
+  isBoss?: boolean;
+  aimTimer?: number;
+  aimTarget?: Vec2 | null;
+  attackCooldown?: number;
+  searchAngle?: number;
+  searchSweepSpeed?: number;
+  searchRange?: number;
+  title?: string;
+}
+
+export type ObjectiveType = 'escape' | 'resonance_nodes' | 'survive' | 'boss';
+
+export interface ResonancePylon {
+  id: string;
+  pos: Vec2;
+  radius: number;
+  activated: boolean;
+  charge: number;
+  illumination: number;
+  pulsePhase: number;
+}
+
+export interface SwordSlash {
+  id: number;
+  pos: Vec2;
+  dir: Vec2;
+  speed: number;
+  radius: number;
+  ttl: number;
+  maxTtl: number;
+  phase: Phase;
+  damage: number;
+  hitEnemies: Set<string>;
+}
+
+export interface EnemyProjectile {
+  id: number;
+  pos: Vec2;
+  vel: Vec2;
+  radius: number;
+  ttl: number;
+  color: string;
+  damage: number;
+}
+
+export interface HazardZone {
+  id: number;
+  kind: 'circle' | 'line';
+  pos: Vec2;
+  endPos?: Vec2;
+  radius: number;
+  timer: number;
+  maxTimer: number;
+  exploded: boolean;
+  lingerTimer: number;
+  color: string;
+  damage: number;
 }
 
 export interface Particle {
@@ -193,7 +261,42 @@ export interface RelicModifiers {
   beaconEcho: boolean;
 }
 
-export type BiomeId = 'tundra' | 'chernobog' | 'citadel';
+export type TalentBranch = 'pyro' | 'shadow' | 'draco';
+
+export type TalentId =
+  | 'pyro_1' | 'pyro_2' | 'pyro_3' | 'pyro_4'
+  | 'shadow_1' | 'shadow_2' | 'shadow_3' | 'shadow_4'
+  | 'draco_1' | 'draco_2' | 'draco_3' | 'draco_4';
+
+export interface TalentDef {
+  id: TalentId;
+  branch: TalentBranch;
+  tier: 1 | 2 | 3 | 4;
+  name: string;
+  subtitle: string;
+  icon: string;
+  cost: number;
+  desc: string;
+  prereq?: TalentId;
+}
+
+export interface TalentModifiers {
+  maxHpBonus: number;
+  speedMult: number;
+  dashCdMult: number;
+  waveRangeMult: number;
+  shockRadiusMult: number;
+  bossDmgMult: number;
+  spGainMult: number;
+  skillCdMult: number;
+  nullDurationMult: number;
+  detectRangeMult: number;
+  dashDropsBeacon: boolean;
+  coronaRings: number;
+  reviveOnce: boolean;
+}
+
+export type BiomeId = 'tundra' | 'chernobog' | 'sarkaz' | 'glacier' | 'citadel';
 
 export interface LevelDef {
   id: string;
@@ -203,6 +306,9 @@ export interface LevelDef {
   name: string;
   subtitle: string;
   hint?: string;
+  objectiveType: ObjectiveType;
+  surviveDuration?: number;
+  pylons?: Omit<ResonancePylon, 'activated' | 'charge' | 'illumination' | 'pulsePhase'>[];
   width: number;
   height: number;
   spawn: Vec2;
@@ -218,6 +324,11 @@ export interface LevelDef {
     patrolPoints?: Vec2[];
     pulseInterval?: number;
     pulseOffset?: number;
+    hp?: number;
+    title?: string;
+    searchAngle?: number;
+    searchSweepSpeed?: number;
+    searchRange?: number;
   }>;
   isEndless?: boolean;
   floorNumber?: number;
@@ -231,6 +342,7 @@ export type ScreenState =
   | 'story_archive'
   | 'story'
   | 'guide'
+  | 'talents'
   | 'playing'
   | 'paused'
   | 'relic_select'
@@ -246,6 +358,9 @@ export interface RunStats {
   crystalsBroken: number;
   enemiesStunned: number;
   floorNumber: number;
+  xpEarned: number;
+  shardsEarned: number;
+  bossDefeated?: boolean;
 }
 
 export interface LevelProgress {
@@ -265,6 +380,10 @@ export interface SaveData {
   voiceVolume: number;
   sfxVolume: number;
   seenStories: Record<string, boolean>;
+  xp: number;
+  level: number;
+  shards: number;
+  unlockedTalents: TalentId[];
 }
 
 export interface InterferenceEvents {
@@ -273,6 +392,7 @@ export interface InterferenceEvents {
   reflectedWaves: Wave[];
   brokenCrystals: WallSegment[];
   activatedSwitches: HarmonicSwitch[];
+  activatedPylons: ResonancePylon[];
   stunnedEnemies: Enemy[];
   deafenedEnemies: Enemy[];
 }

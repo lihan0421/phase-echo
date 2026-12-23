@@ -54,6 +54,30 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
     wallTrim: '#f59e0b',
     wallCap: 'rgba(253, 224, 71, 0.35)',
   },
+  sarkaz: {
+    baseA: '#241517',
+    baseB: '#2d1a1c',
+    mortar: 'rgba(10, 4, 6, 0.84)',
+    bevel: 'rgba(249, 115, 22, 0.09)',
+    accent: 'rgba(192, 132, 252, 0.26)',
+    decal: 'rgba(251, 146, 60, 0.24)',
+    wallTop: '#472a28',
+    wallFront: '#261414',
+    wallTrim: '#f97316',
+    wallCap: 'rgba(192, 132, 252, 0.5)',
+  },
+  glacier: {
+    baseA: '#0f2537',
+    baseB: '#142f44',
+    mortar: 'rgba(4, 15, 28, 0.74)',
+    bevel: 'rgba(165, 243, 252, 0.14)',
+    accent: 'rgba(34, 211, 238, 0.3)',
+    decal: 'rgba(165, 243, 252, 0.22)',
+    wallTop: '#1f4e68',
+    wallFront: '#0f2d40',
+    wallTrim: '#22d3ee',
+    wallCap: 'rgba(207, 250, 254, 0.78)',
+  },
   citadel: {
     baseA: '#1c1524',
     baseB: '#23192c',
@@ -169,6 +193,26 @@ export function buildLevelFloorCache(level: LevelDef): HTMLCanvasElement {
         ctx.lineTo(x + 28, y + 26);
         ctx.lineTo(x + 42, y + 22);
         ctx.stroke();
+      } else if (roll < 0.28 && level.biome === 'sarkaz') {
+        // Glowing volcanic basalt magma / purple Originium fissure
+        ctx.strokeStyle = roll < 0.19 ? 'rgba(249, 115, 22, 0.34)' : 'rgba(192, 132, 252, 0.32)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(x + rng() * 14, y + 6);
+        ctx.lineTo(x + 26 + (rng() - 0.5) * 14, y + 28);
+        ctx.lineTo(x + 42 + rng() * 10, y + tile - 4);
+        ctx.stroke();
+      } else if (roll < 0.30 && level.biome === 'glacier') {
+        // Crystalline cyan ice fracture lines
+        ctx.strokeStyle = 'rgba(165, 243, 252, 0.28)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(x + 6, y + rng() * 18);
+        ctx.lineTo(x + 30, y + 26 + (rng() - 0.5) * 12);
+        ctx.lineTo(x + tile - 4, y + 40);
+        ctx.moveTo(x + 30, y + 26);
+        ctx.lineTo(x + 20, y + tile - 4);
+        ctx.stroke();
       } else if (roll < 0.24 && level.biome === 'citadel') {
         // Glowing Originium floor vein inlay
         ctx.strokeStyle = 'rgba(245, 158, 11, 0.18)';
@@ -224,6 +268,12 @@ export function buildLevelFloorCache(level: LevelDef): HTMLCanvasElement {
     } else if (level.biome === 'chernobog') {
       gr.addColorStop(0, 'rgba(245, 158, 11, 0.10)');
       gr.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    } else if (level.biome === 'sarkaz') {
+      gr.addColorStop(0, i % 2 === 0 ? 'rgba(249, 115, 22, 0.15)' : 'rgba(168, 85, 247, 0.12)');
+      gr.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    } else if (level.biome === 'glacier') {
+      gr.addColorStop(0, 'rgba(34, 211, 238, 0.14)');
+      gr.addColorStop(1, 'rgba(34, 211, 238, 0)');
     } else {
       gr.addColorStop(0, 'rgba(225, 29, 72, 0.12)');
       gr.addColorStop(1, 'rgba(225, 29, 72, 0)');
@@ -693,6 +743,74 @@ export function drawEnemySprite(
     ctx.lineTo(9, -30 - bob);
     ctx.closePath();
     ctx.fill();
+  } else if (e.kind === 'hound') {
+    // Originium War Hound fallback silhouette
+    ctx.fillStyle = '#3f2e28';
+    ctx.beginPath();
+    ctx.ellipse(0, -10 - bob, 14, 7.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#5c3c2e';
+    ctx.beginPath();
+    ctx.arc(11, -15 - bob, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = isStunned ? '#fde047' : '#fb923c';
+    ctx.fillRect(13, -17 - bob, 3.5, 2.2);
+  } else if (e.kind === 'sniper') {
+    // Ursus Marksman fallback silhouette
+    ctx.fillStyle = '#27272a';
+    ctx.fillRect(-7, -22 - bob, 14, 22);
+    ctx.fillStyle = '#18181b';
+    ctx.beginPath();
+    ctx.arc(0, -27 - bob, 8.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(1, -28 - bob, 5, 2.2);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-4, -14 - bob);
+    ctx.lineTo(22, -14 - bob);
+    ctx.stroke();
+  } else if (e.kind === 'drone') {
+    // Imperial Recon Drone fallback silhouette
+    const hover = Math.sin(time * 6) * 5 - 24;
+    ctx.fillStyle = '#1e293b';
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(0, hover, 14, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.arc(0, hover + 2, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (e.kind === 'boss_patriot') {
+    // Patriot giant fallback silhouette
+    ctx.fillStyle = '#271e1b';
+    ctx.strokeStyle = e.phase === 2 ? '#ef4444' : '#f59e0b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.roundRect(-20, -48 - bob, 40, 48, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = e.phase === 2 ? '#fb7185' : '#fde047';
+    ctx.fillRect(-6, -40 - bob, 14, 4);
+  } else if (e.kind === 'boss_snake') {
+    // Black Snake giant fallback silhouette
+    ctx.fillStyle = '#160d18';
+    ctx.strokeStyle = e.phase === 2 ? '#f43f5e' : '#f59e0b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-22, 0);
+    ctx.lineTo(-14, -52 - bob);
+    ctx.lineTo(14, -52 - bob);
+    ctx.lineTo(22, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(-5, -42 - bob, 10, 3.5);
   } else {
     // Emperor's Blade (帝国利刃)
     ctx.fillStyle = '#0f0c14';

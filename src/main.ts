@@ -13,9 +13,17 @@ import {
   getLevelStoryId,
   type StoryScene,
 } from './game/story';
-import type { LevelDef, RelicDef, RelicId, RunStats, SaveData, Vec2 } from './game/types';
+import {
+  TALENT_BRANCHES,
+  TALENT_TREE,
+  canUnlockTalent,
+  computeRefundShards,
+  xpForNextLevel,
+} from './game/talents';
+import type { LevelDef, RelicDef, RelicId, RunStats, SaveData, TalentId, Vec2 } from './game/types';
 import {
   formatTime,
+  grantRunRewards,
   loadSave,
   persistSave,
   recordCampaignComplete,
@@ -26,7 +34,6 @@ import { StoryPlayer } from './ui/StoryPlayer';
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const uiRoot = document.getElementById('ui-root') as HTMLDivElement;
 
-// Mount full-bleed anime key visual backdrop behind canvas for menu screens
 const menuBackdrop = document.createElement('div');
 menuBackdrop.className = 'menu-backdrop';
 menuBackdrop.id = 'menu-backdrop';
@@ -45,12 +52,12 @@ let endlessRelics: RelicId[] = [];
 let relicChoices: RelicDef[] = [];
 let lastStats: RunStats | null = null;
 let lastLevel: LevelDef | null = null;
+let lastLevelUp = false;
 let hudSnapshot: HudSnapshot | null = null;
 let storyPlayer: StoryPlayer | null = null;
 let pendingAfterStory: (() => void) | null = null;
 let commsTimeout: number | null = null;
 
-// Virtual joystick live DOM refs
 let joyActive = false;
 let joyOrigin: Vec2 = { x: 0, y: 0 };
 let joyCurrent: Vec2 = { x: 0, y: 0 };
@@ -62,6 +69,10 @@ function isTouchDevice(): boolean {
   if (save.touchMode === 'on') return true;
   if (save.touchMode === 'off') return false;
   return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+}
+
+function countUnlockableTalents(): number {
+  return TALENT_TREE.filter((t) => canUnlockTalent(t.id, save.unlockedTalents, save.shards)).length;
 }
 
 function showCommsBark(barkId: string): void {
@@ -106,7 +117,10 @@ const engine = new GameEngine(sound, {
   onLevelComplete: (stats, level) => {
     lastStats = stats;
     lastLevel = level;
+    const reward = grantRunRewards(save, stats.xpEarned, stats.shardsEarned);
+    lastLevelUp = reward.leveledUp;
     save = recordCampaignComplete(save, level.id, level.index, stats);
+    engine.setProgression(save.level, save.unlockedTalents);
     if (level.index >= CAMPAIGN_LEVELS.length) {
       playStoryScene('story_ending', () => {
         engine.setScreen('campaign_clear');
@@ -120,7 +134,10 @@ const engine = new GameEngine(sound, {
   },
   onEndlessFloorClear: (stats, floorNumber) => {
     lastStats = stats;
+    const reward = grantRunRewards(save, stats.xpEarned, stats.shardsEarned);
+    lastLevelUp = reward.leveledUp;
     save = recordEndlessFloor(save, floorNumber, stats);
+    engine.setProgression(save.level, save.unlockedTalents);
     relicChoices = pickRelicChoices(endlessRelics, 3);
     engine.setScreen('relic_select');
     renderUI();
@@ -128,6 +145,9 @@ const engine = new GameEngine(sound, {
   onGameOver: (stats, level) => {
     lastStats = stats;
     lastLevel = level;
+    const reward = grantRunRewards(save, stats.xpEarned, stats.shardsEarned);
+    lastLevelUp = reward.leveledUp;
+    engine.setProgression(save.level, save.unlockedTalents);
     if (engine.mode === 'endless') {
       save.endlessBestFloor = Math.max(save.endlessBestFloor, Math.max(0, endlessFloor - 1));
       persistSave(save);
@@ -141,6 +161,8 @@ const engine = new GameEngine(sound, {
     }
   },
 });
+
+engine.setProgression(save.level, save.unlockedTalents);
 
 const renderer = new Renderer(canvas, engine);
 
@@ -175,10 +197,20 @@ input.setJoystickListener((active, origin, current, sneaking) => {
 
 function syncBgmForScreen(): void {
   const s = engine.screen;
-  if (s === 'menu' || s === 'level_select' || s === 'guide' || s === 'story_archive' || s === 'campaign_clear') {
+  if (
+    s === 'menu' ||
+    s === 'level_select' ||
+    s === 'guide' ||
+    s === 'story_archive' ||
+    s === 'talents' ||
+    s === 'campaign_clear'
+  ) {
     sound.playBgm('title');
   } else if (s === 'playing' || s === 'paused' || s === 'relic_select') {
-    const isClimax = engine.mode === 'endless' || (engine.level && engine.level.index >= 11);
+    const isClimax =
+      engine.mode === 'endless' ||
+      engine.level?.objectiveType === 'boss' ||
+      (engine.level && engine.level.index >= 13);
     sound.playBgm(isClimax ? 'climax' : 'stealth');
   }
 }
@@ -232,10 +264,11 @@ function playStoryScene(sceneId: string, onDone: () => void): void {
 }
 
 function enterCampaignLevelImmediate(idx: number): void {
+  engine.setProgression(save.level, save.unlockedTalents);
   currentLevelIndex = Math.max(0, Math.min(CAMPAIGN_LEVELS.length - 1, idx));
   const lvl = CAMPAIGN_LEVELS[currentLevelIndex];
   engine.loadLevel(lvl, 'campaign', [], false);
-  sound.playBgm(lvl.index >= 11 ? 'climax' : 'stealth');
+  sound.playBgm(lvl.objectiveType === 'boss' || lvl.index >= 13 ? 'climax' : 'stealth');
   renderUI();
 }
 
@@ -253,6 +286,7 @@ function startCampaignLevel(idx: number, forceStory = false): void {
 }
 
 function enterEndlessFloorOne(): void {
+  engine.setProgression(save.level, save.unlockedTalents);
   endlessFloor = 1;
   endlessRelics = [];
   const lvl = generateEndlessFloor(endlessFloor);
@@ -312,6 +346,73 @@ function updatePlayingHud(snap: HudSnapshot): void {
     levelChip.textContent = `${snap.levelCode} · ${snap.levelName}`;
   }
 
+  const hpWrap = document.getElementById('hud-hp-pips');
+  if (hpWrap) {
+    hpWrap.innerHTML = Array.from({ length: snap.maxHp })
+      .map((_, i) => `<span class="hp-pip ${i < snap.hp ? 'full' : ''}"></span>`)
+      .join('');
+  }
+
+  const objChip = document.getElementById('hud-obj-chip');
+  if (objChip) {
+    if (snap.objectiveType === 'resonance_nodes') {
+      objChip.style.display = 'inline-flex';
+      objChip.className = `hud-chip mono obj-pill ${snap.exitUnlocked ? 'done' : ''}`;
+      objChip.textContent = snap.exitUnlocked
+        ? '✓ 撤离点已解锁'
+        : `◈ 节点 ${snap.pylonsDone}/${snap.pylonsTotal}`;
+    } else if (snap.objectiveType === 'survive') {
+      objChip.style.display = 'inline-flex';
+      objChip.className = `hud-chip mono obj-pill ${snap.exitUnlocked ? 'done' : ''}`;
+      objChip.textContent = snap.exitUnlocked
+        ? '✓ 撤离点已解锁'
+        : `⏱ 坚守 ${Math.ceil(snap.surviveRemaining)}s`;
+    } else if (snap.objectiveType === 'boss') {
+      objChip.style.display = 'inline-flex';
+      objChip.className = `hud-chip mono obj-pill ${snap.exitUnlocked ? 'done' : ''}`;
+      objChip.textContent = snap.exitUnlocked ? '✓ 首领已击破' : '♛ 首领讨伐';
+    } else {
+      objChip.style.display = 'none';
+    }
+  }
+
+  const bossWrap = document.getElementById('boss-bar-wrap');
+  if (bossWrap) {
+    if (snap.boss) {
+      bossWrap.style.display = 'block';
+      const pct = Math.max(0, Math.min(100, (snap.boss.hp / Math.max(1, snap.boss.maxHp)) * 100));
+      bossWrap.innerHTML = `
+        <div class="boss-bar-head">
+          <span>${snap.boss.name}<span class="boss-phase-tag ${snap.boss.phase === 2 ? 'p2' : ''}">${snap.boss.phase === 2 ? 'PHASE II' : 'PHASE I'}</span></span>
+          <span class="mono">${snap.boss.hp} / ${snap.boss.maxHp}</span>
+        </div>
+        <div class="boss-bar-track"><div class="boss-bar-fill" style="width:${pct}%"></div></div>
+      `;
+    } else {
+      bossWrap.style.display = 'none';
+    }
+  }
+
+  const s1Cd = document.getElementById('skill-1-cd');
+  if (s1Cd) {
+    s1Cd.style.display = snap.skill1CdPct > 0.01 ? 'flex' : 'none';
+    s1Cd.textContent = `${(snap.skill1CdPct * engine.getSkill1MaxCd()).toFixed(1)}s`;
+  }
+  const s2Cd = document.getElementById('skill-2-cd');
+  if (s2Cd) {
+    s2Cd.style.display = snap.skill2CdPct > 0.01 ? 'flex' : 'none';
+    s2Cd.textContent = `${(snap.skill2CdPct * engine.getSkill2MaxCd()).toFixed(1)}s`;
+  }
+  const s3Btn = document.getElementById('skill-3-btn');
+  if (s3Btn) s3Btn.classList.toggle('ready-ult', snap.skill3Ready);
+  const s3Sp = document.getElementById('skill-3-sp');
+  if (s3Sp) s3Sp.style.width = `${Math.min(100, (snap.sp / snap.maxSp) * 100)}%`;
+  const s3Cd = document.getElementById('skill-3-cd');
+  if (s3Cd) {
+    s3Cd.style.display = snap.skill3Ready ? 'none' : 'flex';
+    s3Cd.textContent = `${snap.sp}`;
+  }
+
   const beaconChip = document.getElementById('hud-beacon-chip');
   if (beaconChip) {
     beaconChip.className = `hud-chip mono ${snap.beaconPhase === 1 ? 'phase-pos' : 'phase-neg'}`;
@@ -321,7 +422,7 @@ function updatePlayingHud(snap: HudSnapshot): void {
   const dashChip = document.getElementById('hud-dash-chip');
   if (dashChip) {
     const ready = snap.dashCooldownPct <= 0.01;
-    dashChip.textContent = ready ? '⚡ 焰步就绪' : `焰步 ${Math.round((1 - snap.dashCooldownPct) * 100)}%`;
+    dashChip.textContent = ready ? '⚡ 焰步' : `焰步 ${Math.round((1 - snap.dashCooldownPct) * 100)}%`;
     dashChip.style.opacity = ready ? '1' : '0.6';
   }
 
@@ -331,14 +432,10 @@ function updatePlayingHud(snap: HudSnapshot): void {
   }
 
   const muteBtn = document.getElementById('hud-mute');
-  if (muteBtn) {
-    muteBtn.textContent = save.muted ? '🔇' : '🔊';
-  }
+  if (muteBtn) muteBtn.textContent = save.muted ? '🔇' : '🔊';
 
   const shieldChip = document.getElementById('hud-shield');
-  if (shieldChip) {
-    shieldChip.style.display = snap.shieldReady ? 'inline-flex' : 'none';
-  }
+  if (shieldChip) shieldChip.style.display = snap.shieldReady ? 'inline-flex' : 'none';
 
   const nullChip = document.getElementById('hud-null');
   if (nullChip) {
@@ -366,10 +463,14 @@ function renderUI(): void {
 
   const s = engine.screen;
   const completedCount = Object.values(save.levelProgress).filter((p) => p.completed).length;
+  const unlockable = countUnlockableTalents();
 
-  // Show full-bleed anime key visual backdrop on menu screens
   menuBackdrop.style.display =
-    s === 'menu' || s === 'level_select' || s === 'guide' || s === 'story_archive'
+    s === 'menu' ||
+    s === 'level_select' ||
+    s === 'guide' ||
+    s === 'story_archive' ||
+    s === 'talents'
       ? 'block'
       : 'none';
 
@@ -377,23 +478,24 @@ function renderUI(): void {
     uiRoot.innerHTML = `
       <div class="overlay">
         <div class="menu-hero-left">
-          <div class="brand-eyebrow">PRTS // TERMINAL // RHODES-URSUS ARCHIVE</div>
+          <div class="brand-eyebrow">PRTS // TERMINAL // LV.${save.level} · ◆ ${save.shards}</div>
           <h1 class="brand-title">明日方舟：灰烬回响</h1>
           <div class="brand-sub">ARKNIGHTS · ASHES OF RESONANCE</div>
-          <p class="menu-tagline">以塔露拉为主角的 2.5D 声波共振潜行动作游戏。横跨乌萨斯雪原、切尔诺伯格废墟与核心城指挥塔，挥动燃烧之剑抵消或引爆源石共鸣。</p>
+          <p class="menu-tagline">以塔露拉为主角的 2.5D 声波共振动作潜行 Roguelike。横跨五大主题战区、15 关战役与爱国者 / 不死的黑蛇双阶段 Boss 战。</p>
           <div class="hazard-bar" style="max-width:300px"></div>
           <div class="menu-actions-left">
-            <button class="btn primary" id="btn-campaign">▶ 作战行动 · JT8 主线 12 关</button>
+            <button class="btn primary" id="btn-campaign">▶ 作战行动 · 主线 15 关</button>
             <button class="btn endless" id="btn-endless">∞ 集成战略 · 黑蛇回廊</button>
+            <button class="btn talent" id="btn-talents">✦ 塔露拉天赋树${unlockable > 0 ? `<span class="talent-badge">可点亮 ${unlockable}</span>` : ''}</button>
             <div class="menu-secondary-row">
               <button class="btn ghost" id="btn-story-archive">📖 剧情档案</button>
               <button class="btn ghost" id="btn-guide">◎ 战术指南</button>
             </div>
           </div>
           <div class="menu-stats" style="justify-content:flex-start;">
-            <span>作战进度 <strong>${completedCount}/12</strong></span>
-            <span>黑蛇回廊 <strong>IS-${save.endlessBestFloor}</strong></span>
-            <span>累计共振 <strong>${save.totalInterferences}</strong></span>
+            <span>进度 <strong>${completedCount}/${CAMPAIGN_LEVELS.length}</strong></span>
+            <span>回廊 <strong>IS-${save.endlessBestFloor}</strong></span>
+            <span>等级 <strong>LV.${save.level}</strong></span>
           </div>
         </div>
       </div>
@@ -401,34 +503,146 @@ function renderUI(): void {
     document.getElementById('btn-campaign')?.addEventListener('click', () => {
       sound.unlock();
       sound.playUiClick();
-      sound.playBgm('title');
       engine.setScreen('level_select');
       renderUI();
     });
     document.getElementById('btn-endless')?.addEventListener('click', startEndlessRun);
+    document.getElementById('btn-talents')?.addEventListener('click', () => {
+      sound.unlock();
+      sound.playUiClick();
+      engine.setScreen('talents');
+      renderUI();
+    });
     document.getElementById('btn-story-archive')?.addEventListener('click', () => {
       sound.unlock();
       sound.playUiClick();
-      sound.playBgm('title');
       engine.setScreen('story_archive');
       renderUI();
     });
     document.getElementById('btn-guide')?.addEventListener('click', () => {
       sound.unlock();
       sound.playUiClick();
-      sound.playBgm('title');
       engine.setScreen('guide');
       renderUI();
     });
     return;
   }
 
+  if (s === 'talents') {
+    const needXp = xpForNextLevel(save.level);
+    const xpPct = Math.min(100, (save.xp / needXp) * 100);
+
+    const cols = TALENT_BRANCHES.map((br) => {
+      const nodes = TALENT_TREE.filter((t) => t.branch === br.id)
+        .sort((a, b) => a.tier - b.tier)
+        .map((t, idx) => {
+          const unlocked = save.unlockedTalents.includes(t.id);
+          const canBuy = canUnlockTalent(t.id, save.unlockedTalents, save.shards);
+          const prereqMet = !t.prereq || save.unlockedTalents.includes(t.prereq);
+          const connector =
+            idx > 0
+              ? `<div class="talent-connector ${prereqMet ? 'lit' : ''}" style="--branch-color:${br.color}"></div>`
+              : '';
+          return `
+            ${connector}
+            <button
+              class="talent-node ${unlocked ? 'unlocked' : canBuy ? '' : 'locked'}"
+              data-talent="${t.id}"
+              style="--branch-color:${br.color}"
+              ${unlocked || !canBuy ? 'disabled' : ''}
+            >
+              <div class="talent-node-top">
+                <span>${t.icon} ${t.name}</span>
+                <span class="talent-cost">${unlocked ? '已激活' : `◆ ${t.cost}`}</span>
+              </div>
+              <div class="talent-node-desc">${t.desc}</div>
+            </button>
+          `;
+        })
+        .join('');
+
+      return `
+        <div class="talent-col" style="--branch-color:${br.color}">
+          <div class="talent-col-head">
+            <span>${br.icon} ${br.name}</span>
+            <small>${br.subtitle}</small>
+          </div>
+          ${nodes}
+        </div>
+      `;
+    }).join('');
+
+    uiRoot.innerHTML = `
+      <div class="overlay scroll-top abyss-bg-overlay" style="background-image:linear-gradient(rgba(9,12,18,0.82),rgba(9,12,18,0.92)),url('./assets/art/cg-chernobog.webp')">
+        <div class="glass-panel wide" style="width:min(860px,100%);">
+          <div class="hazard-bar"></div>
+          <div class="panel-header">
+            <div>
+              <div class="panel-sub">TALULAH // TALENT MATRIX</div>
+              <h2 class="panel-title">塔露拉天赋树</h2>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn sm ghost" id="btn-reset-talents">↻ 重置天赋</button>
+              <button class="btn sm ghost" id="btn-back">← 返回</button>
+            </div>
+          </div>
+          <div class="talent-header-bar">
+            <div class="talent-xp-wrap">
+              <div class="talent-xp-meta">
+                <span>LV.${save.level} 德拉克领主</span>
+                <span>EXP ${save.xp} / ${needXp}</span>
+              </div>
+              <div class="talent-xp-track"><div class="talent-xp-fill" style="width:${xpPct}%"></div></div>
+            </div>
+            <div class="talent-shards">◆ ${save.shards} 源石碎片</div>
+            <div style="font-size:12px;color:#cbd5e1;">已点亮 <strong>${save.unlockedTalents.length}/12</strong></div>
+          </div>
+          <div class="talent-branches">${cols}</div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btn-back')?.addEventListener('click', () => {
+      sound.playUiClick();
+      engine.setScreen('menu');
+      renderUI();
+    });
+    document.getElementById('btn-reset-talents')?.addEventListener('click', () => {
+      if (save.unlockedTalents.length === 0) return;
+      save.shards += computeRefundShards(save.unlockedTalents);
+      save.unlockedTalents = [];
+      persistSave(save);
+      engine.setProgression(save.level, save.unlockedTalents);
+      sound.playRelicPick();
+      renderUI();
+    });
+    uiRoot.querySelectorAll<HTMLButtonElement>('.talent-node').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.dataset.talent as TalentId;
+        const def = TALENT_TREE.find((t) => t.id === id);
+        if (!def || !canUnlockTalent(id, save.unlockedTalents, save.shards)) return;
+        save.shards -= def.cost;
+        save.unlockedTalents.push(id);
+        persistSave(save);
+        engine.setProgression(save.level, save.unlockedTalents);
+        sound.playRelicPick();
+        renderUI();
+      });
+    });
+    return;
+  }
+
   if (s === 'level_select') {
     const acts = [
-      { title: 'ACT I · 乌萨斯雪原', sub: 'TUNDRA OUTPOST', range: [0, 4] },
-      { title: 'ACT II · 切尔诺伯格废墟', sub: 'CHERNOBOG RUINS', range: [4, 8] },
-      { title: 'ACT III · 核心城指挥塔', sub: 'CORE CITADEL', range: [8, 12] },
+      { title: 'ACT I · 乌萨斯雪原', sub: 'TUNDRA OUTPOST', range: [0, 3] },
+      { title: 'ACT II · 切尔诺伯格废墟', sub: 'CHERNOBOG RUINS', range: [3, 6] },
+      { title: 'ACT III · 萨卡兹赤炉', sub: 'SARKAZ KILN // BOSS', range: [6, 9] },
+      { title: 'ACT IV · 极光冰渊', sub: 'FROZEN GLACIER', range: [9, 12] },
+      { title: 'ACT V · 核心城指挥塔', sub: 'CORE CITADEL // FINAL BOSS', range: [12, 15] },
     ];
+    const objLabel = (t: LevelDef['objectiveType']) =>
+      t === 'boss' ? 'BOSS' : t === 'resonance_nodes' ? 'NODE' : t === 'survive' ? 'SURVIVE' : 'ESCAPE';
+
     const sections = acts
       .map((act) => {
         const cards = CAMPAIGN_LEVELS.slice(act.range[0], act.range[1])
@@ -442,10 +656,10 @@ function renderUI(): void {
                 <button class="level-card ${done ? 'done' : ''}" data-idx="${idx}" ${unlocked ? '' : 'disabled'}>
                   <div class="level-num">
                     <span>${lvl.code}</span>
-                    <span>${done ? '★★★' : unlocked ? '○' : '🔒'}</span>
+                    <span class="obj-badge ${lvl.objectiveType === 'boss' ? 'boss' : ''}">${objLabel(lvl.objectiveType)}</span>
                   </div>
                   <div class="level-name">${lvl.name}</div>
-                  <div class="level-meta">${prog?.bestTime != null ? formatTime(prog.bestTime) : lvl.subtitle}</div>
+                  <div class="level-meta">${done ? '★★★ ' : ''}${prog?.bestTime != null ? formatTime(prog.bestTime) : unlocked ? lvl.subtitle : '🔒 未解锁'}</div>
                 </button>
                 ${
                   unlocked
@@ -461,12 +675,12 @@ function renderUI(): void {
       .join('');
 
     uiRoot.innerHTML = `
-      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(9,12,18,0.78),rgba(9,12,18,0.88)),url('./assets/art/cg-chernobog.webp')">
-        <div class="glass-panel wide">
+      <div class="overlay scroll-top abyss-bg-overlay" style="background-image:linear-gradient(rgba(9,12,18,0.8),rgba(9,12,18,0.9)),url('./assets/art/cg-chernobog.webp')">
+        <div class="glass-panel wide" style="width:min(780px,100%);">
           <div class="hazard-bar"></div>
           <div class="panel-header">
             <div>
-              <div class="panel-sub">OPERATION MAP · JT8-1 ~ JT8-12</div>
+              <div class="panel-sub">OPERATION MAP · JT8-1 ~ JT8-15</div>
               <h2 class="panel-title">作战选择 · 怒号光明</h2>
             </div>
             <button class="btn sm ghost" id="btn-back">← 返回</button>
@@ -482,8 +696,7 @@ function renderUI(): void {
     });
     uiRoot.querySelectorAll<HTMLButtonElement>('.level-card').forEach((el) => {
       el.addEventListener('click', () => {
-        const idx = Number(el.dataset.idx);
-        startCampaignLevel(idx, false);
+        startCampaignLevel(Number(el.dataset.idx), false);
       });
     });
     uiRoot.querySelectorAll<HTMLButtonElement>('.story-mini-btn').forEach((el) => {
@@ -521,7 +734,7 @@ function renderUI(): void {
       .join('');
 
     uiRoot.innerHTML = `
-      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-chernobog.webp')">
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.78),rgba(2,6,23,0.88)),url('./assets/art/cg-chernobog.webp')">
         <div class="glass-panel wide">
           <div class="panel-header">
             <div>
@@ -556,57 +769,35 @@ function renderUI(): void {
 
   if (s === 'guide') {
     uiRoot.innerHTML = `
-      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.76),rgba(2,6,23,0.86)),url('./assets/art/cg-chernobog.webp')">
+      <div class="overlay abyss-bg-overlay" style="background-image:linear-gradient(rgba(2,6,23,0.78),rgba(2,6,23,0.88)),url('./assets/art/cg-chernobog.webp')">
         <div class="glass-panel wide">
           <div class="panel-header">
             <div>
-              <div class="panel-sub">WAVE INTERFERENCE PHYSICS</div>
-              <h2 class="panel-title">干涉图鉴与操作</h2>
+              <div class="panel-sub">COMBAT &amp; INTERFERENCE GUIDE</div>
+              <h2 class="panel-title">战术指南与技能</h2>
             </div>
             <button class="btn sm ghost" id="btn-back">← 返回</button>
           </div>
           <div class="guide-grid">
             <div class="guide-card">
-              <div class="guide-visual">
-                <svg width="96" height="64" viewBox="0 0 96 64">
-                  <circle cx="48" cy="32" r="24" fill="none" stroke="#38bdf8" stroke-width="2.5" opacity="0.85"/>
-                  <circle cx="48" cy="32" r="13" fill="none" stroke="#38bdf8" stroke-width="1.5" opacity="0.45"/>
-                  <circle cx="48" cy="32" r="4" fill="#e0f2fe"/>
-                </svg>
-              </div>
-              <h3>炽炎 / 黑焰波</h3>
-              <p>挥动塔露拉的炎刃发出正相(+)或反相(−)波动，照亮废墟地形，但声响也会惊动乌萨斯守卫。</p>
+              <div class="guide-visual"><img src="./assets/art/skill-1.webp" width="52" height="52" style="border-radius:10px" /></div>
+              <h3>[1] 照霎白夜</h3>
+              <p>瞬间放出正相(+)波并延迟触发反相(−)波，一键编织「寂灭盲区」。</p>
             </div>
             <div class="guide-card">
-              <div class="guide-visual">
-                <svg width="96" height="64" viewBox="0 0 96 64">
-                  <circle cx="34" cy="32" r="20" fill="none" stroke="#f59e0b" stroke-width="2.2"/>
-                  <circle cx="62" cy="32" r="20" fill="none" stroke="#e11d48" stroke-width="2.2" stroke-dasharray="5 3"/>
-                  <circle cx="48" cy="32" r="12" fill="rgba(167,139,250,0.35)" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="3 3"/>
-                  <text x="48" y="36" text-anchor="middle" fill="#ede9fe" font-size="12" font-weight="700">∅</text>
-                </svg>
-              </div>
-              <h3>寂灭盲区 (+ / −)</h3>
-              <p>正反两道波动交汇形成紫色寂灭领域，屏蔽敌方听觉并使其减速，你的脚步也将完全无声。</p>
+              <div class="guide-visual"><img src="./assets/art/skill-2.webp" width="52" height="52" style="border-radius:10px" /></div>
+              <h3>[2] 阂断骤雪</h3>
+              <p>挥出穿透剑气，碎晶、开闸、激活节点，并对 Boss 造成高额伤害。</p>
             </div>
             <div class="guide-card">
-              <div class="guide-visual">
-                <svg width="96" height="64" viewBox="0 0 96 64">
-                  <circle cx="34" cy="32" r="20" fill="none" stroke="#f59e0b" stroke-width="2.2"/>
-                  <circle cx="62" cy="32" r="20" fill="none" stroke="#f59e0b" stroke-width="2.2"/>
-                  <circle cx="48" cy="17" r="7" fill="#fde047" opacity="0.85"/>
-                  <circle cx="48" cy="47" r="7" fill="#fde047" opacity="0.85"/>
-                  <circle cx="48" cy="17" r="2.5" fill="#fffbeb"/>
-                  <circle cx="48" cy="47" r="2.5" fill="#fffbeb"/>
-                </svg>
-              </div>
-              <h3>焚烬爆发 (+ / +)</h3>
-              <p>同相波动（或借法术棱镜反射、炮术师法阵）叠加迸发爆发冲击，震碎晶簇、开启防爆闸门、眩晕敌人。</p>
+              <div class="guide-visual"><img src="./assets/art/skill-3.webp" width="52" height="52" style="border-radius:10px" /></div>
+              <h3>[3] 日冕重烈</h3>
+              <p>满 100 SP 释放 3–4 环连续焚烬爆发，是决战爱国者与黑蛇的终极奥义。</p>
             </div>
           </div>
           <div class="controls-summary">
-            <div><strong>Mac / 键鼠：</strong><span class="kbd">WASD</span> 移动 · <span class="kbd">Shift</span> 静步 · <span class="kbd">Space</span> +炽炎 · <span class="kbd">F / 右键</span> −黑焰 · <span class="kbd">C</span> 焰步闪避 · <strong>左键拖曳</strong> 慢动作抛炎晶信标 · <span class="kbd">R</span> 切相</div>
-            <div><strong>iPhone / 触屏：</strong>左半屏虚拟摇杆（内圈静步）· 右下角 <strong>+</strong> / <strong>−</strong> 挥剑 · <strong>焰步</strong> 闪避 · 按住拖曳 <strong>炎晶</strong> 慢动作瞄准抛出</div>
+            <div><strong>Mac / 键鼠：</strong><span class="kbd">WASD</span> 移动 · <span class="kbd">Space</span> +炽炎 · <span class="kbd">F / 右键</span> −黑焰 · <span class="kbd">C</span> 焰步 · <span class="kbd">1/2/3</span> 主动技能 · <strong>左键拖曳</strong> 抛信标 · <span class="kbd">R</span> 切相</div>
+            <div><strong>iPhone / 触屏：</strong>左半屏虚拟摇杆 · 右侧技能图标直接施放 · 右下角 <strong>+</strong> / <strong>−</strong> / <strong>焰步</strong> / <strong>炎晶</strong></div>
           </div>
         </div>
       </div>
@@ -639,6 +830,27 @@ function renderUI(): void {
         ? `<div class="hud-hint ${touch ? 'touch-offset' : ''}">${snap.hint}</div>`
         : '';
 
+    const skillBarHtml = `
+      <div class="skill-bar ${touch ? 'touch-mode' : ''}">
+        <button class="skill-btn" id="skill-1-btn" title="1 · 照霎白夜">
+          <img src="./assets/art/skill-1.webp" alt="照霎白夜" />
+          <span class="skill-key">1</span>
+          <span class="skill-cd-overlay" id="skill-1-cd" style="display:none"></span>
+        </button>
+        <button class="skill-btn" id="skill-2-btn" title="2 · 阂断骤雪">
+          <img src="./assets/art/skill-2.webp" alt="阂断骤雪" />
+          <span class="skill-key">2</span>
+          <span class="skill-cd-overlay" id="skill-2-cd" style="display:none"></span>
+        </button>
+        <button class="skill-btn" id="skill-3-btn" title="3 · 日冕重烈">
+          <img src="./assets/art/skill-3.webp" alt="日冕重烈" />
+          <span class="skill-key">3</span>
+          <span class="skill-cd-overlay" id="skill-3-cd" style="display:none"></span>
+          <span class="skill-sp-bar"><span class="skill-sp-fill" id="skill-3-sp" style="width:0%"></span></span>
+        </button>
+      </div>
+    `;
+
     const touchHtml = touch
       ? `
         <div class="touch-layer">
@@ -647,7 +859,7 @@ function renderUI(): void {
           <div class="touch-cluster">
             <button class="touch-btn dash-btn" id="touch-dash">焰步<small>闪避</small></button>
             <button class="touch-btn phase-toggle" id="touch-phase-toggle">+</button>
-            <button class="touch-btn beacon-btn" id="touch-beacon">炎晶<small>拖曳瞄准</small></button>
+            <button class="touch-btn beacon-btn" id="touch-beacon">炎晶<small>拖曳</small></button>
             <button class="touch-btn pulse-neg" id="touch-neg">−<small>黑焰</small></button>
             <button class="touch-btn pulse-pos" id="touch-pos">+<small>炽炎</small></button>
           </div>
@@ -658,35 +870,40 @@ function renderUI(): void {
           <span><span class="kbd">WASD</span> 移动</span>
           <span><span class="kbd">Space</span> +炽炎</span>
           <span><span class="kbd">F</span> −黑焰</span>
-          <span><span class="kbd">C</span> 焰步闪避</span>
-          <span><span class="kbd">左键拖曳</span> 炎晶信标</span>
-          <span><span class="kbd">R</span> 切相</span>
+          <span><span class="kbd">C</span> 焰步</span>
+          <span><span class="kbd">1/2/3</span> 技能</span>
+          <span><span class="kbd">左键拖曳</span> 炎晶</span>
         </div>
       `;
 
     uiRoot.innerHTML = `
-      <div class="hud-top">
-        <div class="hud-group">
-          <div class="operator-chip">
-            <img class="operator-avatar" src="./assets/art/avatar-talulah.webp" alt="塔露拉" />
-            <div class="operator-meta">
-              <span class="operator-code">TALULAH</span>
-              <span class="operator-name" id="hud-level-name">—</span>
+      <div class="hud-top-shell">
+        <div class="hud-top">
+          <div class="hud-group">
+            <div class="operator-chip">
+              <img class="operator-avatar" src="./assets/art/avatar-talulah.webp" alt="塔露拉" />
+              <div class="operator-meta">
+                <span class="operator-code">LV.${save.level} · TALULAH <span class="hp-pips" id="hud-hp-pips"></span></span>
+                <span class="operator-name" id="hud-level-name">—</span>
+              </div>
             </div>
+            <div class="hud-chip mono obj-pill" id="hud-obj-chip" style="display:none"></div>
+            <div class="hud-chip mono" id="hud-time">0:00.0</div>
+            <div class="hud-chip mono phase-pos" id="hud-beacon-chip">炎晶 +炽炎 · 1/1</div>
+            <div class="hud-chip mono" id="hud-dash-chip">⚡ 焰步</div>
+            <div class="hud-chip status-shield" id="hud-shield" style="display:none">⬡ 残盾</div>
+            <div class="hud-chip status-null" id="hud-null" style="display:none">∅ 寂灭领域</div>
           </div>
-          <div class="hud-chip mono" id="hud-time">0:00.0</div>
-          <div class="hud-chip mono phase-pos" id="hud-beacon-chip">炎晶 +炽炎 · 1/1</div>
-          <div class="hud-chip mono" id="hud-dash-chip">⚡ 焰步就绪</div>
-          <div class="hud-chip status-shield" id="hud-shield" style="display:none">⬡ 残盾</div>
-          <div class="hud-chip status-null" id="hud-null" style="display:none">∅ 寂灭领域</div>
+          <div class="hud-group">
+            <button class="hud-btn" id="hud-mute" title="静音切换">${save.muted ? '🔇' : '🔊'}</button>
+            <button class="hud-btn" id="hud-pause" title="暂停">⏸</button>
+          </div>
         </div>
-        <div class="hud-group">
-          <button class="hud-btn" id="hud-mute" title="静音切换">${save.muted ? '🔇' : '🔊'}</button>
-          <button class="hud-btn" id="hud-pause" title="暂停">⏸</button>
-        </div>
+        <div class="boss-bar-wrap" id="boss-bar-wrap" style="display:none"></div>
       </div>
       ${relicHtml}
       ${hintHtml}
+      ${skillBarHtml}
       ${touchHtml}
     `;
 
@@ -694,6 +911,25 @@ function renderUI(): void {
     document.getElementById('hud-pause')?.addEventListener('click', () => {
       engine.togglePause();
       renderUI();
+    });
+
+    document.getElementById('skill-1-btn')?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sound.unlock();
+      engine.useSkill1();
+    });
+    document.getElementById('skill-2-btn')?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sound.unlock();
+      engine.useSkill2();
+    });
+    document.getElementById('skill-3-btn')?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sound.unlock();
+      engine.useSkill3();
     });
 
     if (touch) {
@@ -706,7 +942,6 @@ function renderUI(): void {
         sound.unlock();
         engine.triggerEmberDash();
       });
-
       document.getElementById('touch-pos')?.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -797,7 +1032,6 @@ function renderUI(): void {
         </div>
       </div>
     `;
-
     const bindVol = (id: string, valId: string, key: 'bgmVolume' | 'voiceVolume' | 'sfxVolume') => {
       document.getElementById(id)?.addEventListener('input', (e) => {
         const v = Number((e.target as HTMLInputElement).value);
@@ -850,9 +1084,10 @@ function renderUI(): void {
     uiRoot.innerHTML = `
       <div class="overlay dim">
         <div class="glass-panel wide" style="text-align:center;">
-          <div class="panel-sub">FLOOR ${endlessFloor} CLEARED</div>
-          <h2 class="panel-title" style="margin:4px 0 8px;">选择一枚声学词条</h2>
-          <div style="font-size:12px;color:#94a3b8;margin-bottom:16px;">已携带 ${endlessRelics.length} 件词条 · 即将潜入 B${endlessFloor + 1}</div>
+          <div class="panel-sub">FLOOR IS-${endlessFloor} CLEARED</div>
+          <h2 class="panel-title" style="margin:4px 0 8px;">选择一枚源石收藏品</h2>
+          <div style="font-size:12px;color:#94a3b8;margin-bottom:10px;">已携带 ${endlessRelics.length} 件收藏品 · 即将潜入 IS-${endlessFloor + 1}</div>
+          ${lastStats ? `<div class="reward-banner"><span>+${lastStats.xpEarned} EXP</span><span>+◆${lastStats.shardsEarned} 碎片</span>${lastLevelUp ? `<span class="levelup-pill">LEVEL UP → LV.${save.level}</span>` : ''}</div>` : ''}
           <div class="relic-grid">${cards}</div>
         </div>
       </div>
@@ -870,11 +1105,12 @@ function renderUI(): void {
     const isClear = s === 'campaign_clear';
     uiRoot.innerHTML = `
       <div class="overlay dim">
-        <div class="glass-panel" style="max-width:440px;text-align:center;">
-          <div class="panel-sub">${isClear ? 'ALL 12 CHAPTERS CLEARED' : 'SECTOR CLEARED'}</div>
+        <div class="glass-panel" style="max-width:460px;text-align:center;">
+          <div class="panel-sub">${isClear ? 'ALL 15 OPERATIONS CLEARED' : 'OPERATION CLEARED'}</div>
           <h2 class="panel-title" style="margin-top:4px;color:var(--gold);">
-            ${isClear ? '金色和弦 · 终章通关！' : `${lastLevel?.name ?? '关卡'} 完成`}
+            ${isClear ? '黎明降临切城 · 终章通关！' : `${lastLevel?.code ?? ''} ${lastLevel?.name ?? '关卡'} 完成`}
           </h2>
+          ${st ? `<div class="reward-banner"><span>+${st.xpEarned} EXP</span><span>+◆${st.shardsEarned} 源石碎片</span>${lastLevelUp ? `<span class="levelup-pill">LEVEL UP → LV.${save.level}</span>` : ''}</div>` : ''}
           <div class="stat-grid">
             <div class="stat-box">
               <div class="stat-val">${st ? formatTime(st.elapsedTime) : '--'}</div>
@@ -892,9 +1128,10 @@ function renderUI(): void {
           <div class="btn-row">
             ${
               isClear
-                ? '<button class="btn endless" id="btn-endless-now">∞ 挑战无尽回声</button>'
-                : '<button class="btn gold" id="btn-next">下一章 →</button>'
+                ? '<button class="btn endless" id="btn-endless-now">∞ 挑战黑蛇回廊</button>'
+                : '<button class="btn gold" id="btn-next">下一关 →</button>'
             }
+            <button class="btn talent" id="btn-go-talents">✦ 天赋树</button>
             <button class="btn ghost" id="btn-retry">重玩本关</button>
             <button class="btn ghost" id="btn-menu">主菜单</button>
           </div>
@@ -905,6 +1142,11 @@ function renderUI(): void {
       startCampaignLevel(currentLevelIndex + 1, false);
     });
     document.getElementById('btn-endless-now')?.addEventListener('click', startEndlessRun);
+    document.getElementById('btn-go-talents')?.addEventListener('click', () => {
+      engine.setScreen('talents');
+      sound.playBgm('title');
+      renderUI();
+    });
     document.getElementById('btn-retry')?.addEventListener('click', retryCurrent);
     document.getElementById('btn-menu')?.addEventListener('click', () => {
       sound.playUiClick();
@@ -920,12 +1162,13 @@ function renderUI(): void {
     const isEndless = engine.mode === 'endless';
     uiRoot.innerHTML = `
       <div class="overlay dim">
-        <div class="glass-panel" style="max-width:440px;text-align:center;">
+        <div class="glass-panel" style="max-width:460px;text-align:center;">
           <div class="panel-sub" style="color:var(--magenta);">SIGNAL LOST</div>
-          <h2 class="panel-title" style="margin-top:4px;">信号中断</h2>
+          <h2 class="panel-title" style="margin-top:4px;">作战中断</h2>
+          ${st ? `<div class="reward-banner"><span>+${st.xpEarned} EXP</span><span>+◆${st.shardsEarned} 源石碎片</span>${lastLevelUp ? `<span class="levelup-pill">LEVEL UP → LV.${save.level}</span>` : ''}</div>` : ''}
           <div class="stat-grid">
             <div class="stat-box">
-              <div class="stat-val">${isEndless ? `B${endlessFloor}` : `L${lastLevel?.index ?? 1}`}</div>
+              <div class="stat-val">${isEndless ? `IS-${endlessFloor}` : lastLevel?.code ?? 'JT8'}</div>
               <div class="stat-label">${isEndless ? '抵达层数' : '当前关卡'}</div>
             </div>
             <div class="stat-box">
@@ -938,13 +1181,19 @@ function renderUI(): void {
             </div>
           </div>
           <div class="btn-row">
-            <button class="btn primary" id="btn-retry">${isEndless ? '↻ 再潜深渊' : '↻ 快速重试'}</button>
+            <button class="btn primary" id="btn-retry">${isEndless ? '↻ 再战回廊' : '↻ 快速重试'}</button>
+            <button class="btn talent" id="btn-go-talents">✦ 强化天赋</button>
             <button class="btn ghost" id="btn-menu">返回主菜单</button>
           </div>
         </div>
       </div>
     `;
     document.getElementById('btn-retry')?.addEventListener('click', retryCurrent);
+    document.getElementById('btn-go-talents')?.addEventListener('click', () => {
+      engine.setScreen('talents');
+      sound.playBgm('title');
+      renderUI();
+    });
     document.getElementById('btn-menu')?.addEventListener('click', () => {
       sound.playUiClick();
       sound.playBgm('title');
@@ -954,26 +1203,22 @@ function renderUI(): void {
   }
 }
 
-// Re-render UI when pause toggled via keyboard
 const origTogglePause = engine.togglePause.bind(engine);
 engine.togglePause = () => {
   origTogglePause();
   renderUI();
 };
 
-// Responsive resize
 window.addEventListener('resize', () => {
   renderer.resize();
 });
 
-// Register Service Worker for offline PWA
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
 
-// Main RAF loop
 let lastFrame = performance.now();
 function loop(now: number): void {
   const dt = (now - lastFrame) / 1000;

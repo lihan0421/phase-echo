@@ -1,4 +1,4 @@
-import type { Enemy, Phase, Vec2 } from './types';
+import type { Enemy, EnemyKind, Phase, Vec2 } from './types';
 
 // Minimal ambient typings for the bundled Esoteric Software Spine 3.8 Canvas runtime
 interface SpineAnimation {
@@ -58,19 +58,24 @@ interface SpineGlobal {
   };
 }
 
-export type SpineModelKey = 'talulah' | 'stalker' | 'resonator' | 'lurker';
+export type SpineModelKey = 'talulah' | EnemyKind;
 
 interface ModelSpec {
   dir: string;
   baseName: string;
   scale: number;
+  lazy?: boolean;
   idleAnims: string[];
   moveAnims: string[];
   attackAnims: string[];
   skillAnims: string[];
+  idleAnimsP2?: string[];
+  moveAnimsP2?: string[];
+  attackAnimsP2?: string[];
+  skillAnimsP2?: string[];
 }
 
-const MODEL_SPECS: Record<SpineModelKey, ModelSpec> = {
+export const MODEL_SPECS: Record<SpineModelKey, ModelSpec> = {
   talulah: {
     dir: './assets/spine/talulah',
     baseName: 'enemy_1503_talula',
@@ -107,6 +112,61 @@ const MODEL_SPECS: Record<SpineModelKey, ModelSpec> = {
     attackAnims: ['Skill', 'Attack'],
     skillAnims: ['Skill', 'Attack'],
   },
+  hound: {
+    dir: './assets/spine/hound',
+    baseName: 'enemy_1108_uterer',
+    scale: 0.22,
+    idleAnims: ['Idle', 'Default'],
+    moveAnims: ['Move_Loop', 'Move'],
+    attackAnims: ['Attack'],
+    skillAnims: ['Attack'],
+  },
+  sniper: {
+    dir: './assets/spine/sniper',
+    baseName: 'enemy_1109_uabone',
+    scale: 0.22,
+    idleAnims: ['Idle', 'Default'],
+    moveAnims: ['Move_Loop', 'Move'],
+    attackAnims: ['Attack'],
+    skillAnims: ['Attack'],
+  },
+  drone: {
+    dir: './assets/spine/drone',
+    baseName: 'enemy_1112_emppnt',
+    scale: 0.23,
+    idleAnims: ['Idle', 'Default'],
+    moveAnims: ['Move', 'Move_Loop'],
+    attackAnims: ['Attack'],
+    skillAnims: ['Attack'],
+  },
+  boss_patriot: {
+    dir: './assets/spine/boss_patriot',
+    baseName: 'enemy_1506_patrt',
+    scale: 0.29,
+    lazy: true,
+    idleAnims: ['Idle_1', 'Idle'],
+    moveAnims: ['Move_1', 'Move'],
+    attackAnims: ['Attack_1', 'Attack'],
+    skillAnims: ['Skill', 'Attack_1'],
+    idleAnimsP2: ['Idle_2', 'Idle_1', 'Idle'],
+    moveAnimsP2: ['Move_2', 'Move_1', 'Move'],
+    attackAnimsP2: ['Attack_2', 'Attack_1', 'Attack'],
+    skillAnimsP2: ['Skill', 'Attack_2'],
+  },
+  boss_snake: {
+    dir: './assets/spine/boss_snake',
+    baseName: 'enemy_1515_bsnake',
+    scale: 0.27,
+    lazy: true,
+    idleAnims: ['Idle_A', 'Idle'],
+    moveAnims: ['Move_A', 'Move'],
+    attackAnims: ['Attack_A', 'Attack'],
+    skillAnims: ['Skill_1_A', 'Skill_2_A', 'Skill_3'],
+    idleAnimsP2: ['Idle_B', 'Idle_A', 'Idle'],
+    moveAnimsP2: ['Move_B', 'Move_A', 'Move'],
+    attackAnimsP2: ['Attack_B', 'Attack_A', 'Attack'],
+    skillAnimsP2: ['Skill_2_B', 'Skill_3', 'Skill_1_B'],
+  },
 };
 
 interface LoadedModel {
@@ -116,6 +176,10 @@ interface LoadedModel {
   moveName: string;
   attackName: string;
   skillName: string;
+  idleNameP2: string;
+  moveNameP2: string;
+  attackNameP2: string;
+  skillNameP2: string;
 }
 
 export interface SpineActor {
@@ -125,6 +189,7 @@ export interface SpineActor {
   state: SpineAnimationState;
   currentLoop: string;
   actionLockTimer: number;
+  lastPhase: 1 | 2;
 }
 
 function getSpine(): SpineGlobal | null {
@@ -133,11 +198,11 @@ function getSpine(): SpineGlobal | null {
   return g ?? null;
 }
 
-function pickAnim(data: SpineSkeletonData, candidates: string[]): string {
+function pickAnim(data: SpineSkeletonData, candidates: string[], fallback?: string): string {
   for (const name of candidates) {
     if (data.findAnimation(name)) return name;
   }
-  return data.animations[0]?.name ?? 'Idle';
+  return fallback ?? data.animations[0]?.name ?? 'Idle';
 }
 
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -152,6 +217,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 
 export class SpineManager {
   private models = new Map<SpineModelKey, LoadedModel>();
+  private loadingPromises = new Map<SpineModelKey, Promise<void>>();
   private loadingStarted = false;
   private renderer: SpineSkeletonRenderer | null = null;
   private talulahActor: SpineActor | null = null;
@@ -165,9 +231,38 @@ export class SpineManager {
     if (!spine) return;
     this.loadingStarted = true;
 
-    (Object.keys(MODEL_SPECS) as SpineModelKey[]).forEach((key) => {
-      void this.loadModel(spine, key, MODEL_SPECS[key]);
+    const coreKeys = (Object.keys(MODEL_SPECS) as SpineModelKey[]).filter(
+      (key) => !MODEL_SPECS[key].lazy,
+    );
+    const coreTasks = coreKeys.map((key) => this.ensureModelLoaded(key));
+
+    // Gently preload Boss assets in the background after core models finish so Boss floors open instantly
+    void Promise.allSettled(coreTasks).then(() => {
+      const lazyKeys = (Object.keys(MODEL_SPECS) as SpineModelKey[]).filter(
+        (key) => MODEL_SPECS[key].lazy,
+      );
+      window.setTimeout(() => {
+        lazyKeys.forEach((key) => {
+          void this.ensureModelLoaded(key);
+        });
+      }, 900);
     });
+  }
+
+  public ensureModelLoaded(key: SpineModelKey): Promise<void> {
+    if (this.models.has(key)) return Promise.resolve();
+    const existing = this.loadingPromises.get(key);
+    if (existing) return existing;
+
+    const spine = getSpine();
+    if (!spine) return Promise.resolve();
+
+    const spec = MODEL_SPECS[key];
+    const task = this.loadModel(spine, key, spec).finally(() => {
+      this.loadingPromises.delete(key);
+    });
+    this.loadingPromises.set(key, task);
+    return task;
   }
 
   private async loadModel(spine: SpineGlobal, key: SpineModelKey, spec: ModelSpec): Promise<void> {
@@ -185,7 +280,6 @@ export class SpineManager {
         skelRes.arrayBuffer(),
       ]);
 
-      // Parse PNG filename referenced in the .atlas header (first non-empty line)
       const firstLine = atlasText
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -200,13 +294,22 @@ export class SpineManager {
       binary.scale = 1;
       const data = binary.readSkeletonData(new Uint8Array(skelBuf));
 
+      const idleName = pickAnim(data, spec.idleAnims);
+      const moveName = pickAnim(data, spec.moveAnims, idleName);
+      const attackName = pickAnim(data, spec.attackAnims, idleName);
+      const skillName = pickAnim(data, spec.skillAnims, attackName);
+
       const model: LoadedModel = {
         data,
         spec,
-        idleName: pickAnim(data, spec.idleAnims),
-        moveName: pickAnim(data, spec.moveAnims),
-        attackName: pickAnim(data, spec.attackAnims),
-        skillName: pickAnim(data, spec.skillAnims),
+        idleName,
+        moveName,
+        attackName,
+        skillName,
+        idleNameP2: spec.idleAnimsP2 ? pickAnim(data, spec.idleAnimsP2, idleName) : idleName,
+        moveNameP2: spec.moveAnimsP2 ? pickAnim(data, spec.moveAnimsP2, moveName) : moveName,
+        attackNameP2: spec.attackAnimsP2 ? pickAnim(data, spec.attackAnimsP2, attackName) : attackName,
+        skillNameP2: spec.skillAnimsP2 ? pickAnim(data, spec.skillAnimsP2, skillName) : skillName,
       };
       this.models.set(key, model);
       console.log(
@@ -225,6 +328,30 @@ export class SpineManager {
     this.enemyActors.clear();
     this.enemyLastPulseTimer.clear();
     this.lastCastTimer = 0;
+  }
+
+  public preloadEnemies(kinds: EnemyKind[]): void {
+    for (const k of kinds) {
+      void this.ensureModelLoaded(k);
+    }
+  }
+
+  public triggerEnemyAnim(enemyId: string, kind: 'attack' | 'skill', phase: 1 | 2 = 1): void {
+    const actor = this.enemyActors.get(enemyId);
+    if (!actor) return;
+    const anim =
+      kind === 'skill'
+        ? phase === 2
+          ? actor.model.skillNameP2
+          : actor.model.skillName
+        : phase === 2
+          ? actor.model.attackNameP2
+          : actor.model.attackName;
+    actor.state.setAnimation(0, anim, false);
+    const nextIdle = phase === 2 ? actor.model.idleNameP2 : actor.model.idleName;
+    actor.state.addAnimation(0, nextIdle, true, 0);
+    actor.currentLoop = nextIdle;
+    actor.actionLockTimer = kind === 'skill' ? 0.92 : 0.6;
   }
 
   private createActor(key: SpineModelKey): SpineActor | null {
@@ -248,6 +375,7 @@ export class SpineManager {
       state,
       currentLoop: model.idleName,
       actionLockTimer: 0,
+      lastPhase: 1,
     };
   }
 
@@ -282,7 +410,6 @@ export class SpineManager {
     const renderer = this.ensureRenderer(ctx);
     if (!actor || !renderer) return false;
 
-    // Trigger one-shot sword slash / skill animation when a cast begins
     if (castTimer > this.lastCastTimer + 0.05) {
       const anim = castPhase === -1 ? actor.model.skillName : actor.model.attackName;
       actor.state.setAnimation(0, anim, false);
@@ -317,6 +444,11 @@ export class SpineManager {
     dt: number,
     visibility: number,
   ): boolean {
+    if (!this.models.has(enemy.kind)) {
+      void this.ensureModelLoaded(enemy.kind);
+      return false;
+    }
+
     let actor = this.enemyActors.get(enemy.id);
     if (!actor) {
       actor = this.createActor(enemy.kind) ?? undefined;
@@ -327,16 +459,32 @@ export class SpineManager {
     const renderer = this.ensureRenderer(ctx);
     if (!actor || !renderer) return false;
 
+    const p2 = enemy.phase === 2;
+    const idleName = p2 ? actor.model.idleNameP2 : actor.model.idleName;
+    const moveName = p2 ? actor.model.moveNameP2 : actor.model.moveName;
+    const atkName = p2 ? actor.model.attackNameP2 : actor.model.attackName;
+    const skillName = p2 ? actor.model.skillNameP2 : actor.model.skillName;
+
+    // Trigger dramatic phase transition skill anim when Boss enters Phase 2
+    if (enemy.phase !== actor.lastPhase) {
+      actor.lastPhase = enemy.phase;
+      actor.state.setAnimation(0, skillName, false);
+      actor.state.addAnimation(0, idleName, true, 0);
+      actor.currentLoop = idleName;
+      actor.actionLockTimer = 0.95;
+    }
+
     const moving = Math.hypot(enemy.vel.x, enemy.vel.y) > 8;
     const dirX = Math.cos(enemy.facing) >= 0 ? 1 : -1;
 
-    // Resonator casting animation trigger when pulseTimer resets
-    if (enemy.kind === 'resonator') {
+    // Resonator / Boss casting animation trigger when pulseTimer resets
+    if (enemy.kind === 'resonator' || enemy.kind === 'boss_snake' || enemy.kind === 'boss_patriot') {
       const prevPt = this.enemyLastPulseTimer.get(enemy.id) ?? 0;
       if (enemy.pulseTimer > prevPt + 0.5) {
-        actor.state.setAnimation(0, actor.model.attackName, false);
-        actor.state.addAnimation(0, moving ? actor.model.moveName : actor.model.idleName, true, 0);
-        actor.actionLockTimer = 0.65;
+        const chosen = enemy.isBoss && enemy.phase === 2 ? skillName : atkName;
+        actor.state.setAnimation(0, chosen, false);
+        actor.state.addAnimation(0, moving ? moveName : idleName, true, 0);
+        actor.actionLockTimer = enemy.isBoss ? 0.78 : 0.65;
       }
       this.enemyLastPulseTimer.set(enemy.id, enemy.pulseTimer);
     }
@@ -344,19 +492,19 @@ export class SpineManager {
     if (actor.actionLockTimer > 0) {
       actor.actionLockTimer = Math.max(0, actor.actionLockTimer - dt);
     } else if (enemy.stunTimer > 0) {
-      if (actor.currentLoop !== actor.model.idleName) {
-        actor.state.setAnimation(0, actor.model.idleName, true);
-        actor.currentLoop = actor.model.idleName;
+      if (actor.currentLoop !== idleName) {
+        actor.state.setAnimation(0, idleName, true);
+        actor.currentLoop = idleName;
       }
     } else {
-      const desired = moving ? actor.model.moveName : actor.model.idleName;
+      const desired = moving ? moveName : idleName;
       if (actor.currentLoop !== desired) {
         actor.state.setAnimation(0, desired, true);
         actor.currentLoop = desired;
       }
     }
 
-    actor.state.timeScale = enemy.stunTimer > 0 ? 0.12 : enemy.deafTimer > 0 ? 0.55 : 1.0;
+    actor.state.timeScale = enemy.stunTimer > 0 ? 0.12 : enemy.deafTimer > 0 ? 0.55 : enemy.isBoss && p2 ? 1.18 : 1.0;
     actor.state.update(dt);
     actor.state.apply(actor.skeleton);
 

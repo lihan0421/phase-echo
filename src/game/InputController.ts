@@ -173,6 +173,12 @@ export class InputController {
       this.engine.emitPlayerPulse(-1);
     } else if (code === 'KeyC' || code === 'KeyV' || code === 'KeyL') {
       this.engine.triggerEmberDash();
+    } else if (code === 'Digit1') {
+      this.engine.useSkill1();
+    } else if (code === 'Digit2') {
+      this.engine.useSkill2();
+    } else if (code === 'Digit3') {
+      this.engine.useSkill3();
     } else if (code === 'KeyE') {
       this.keyAiming = true;
       const world = this.renderer.screenToWorld(this.mousePosScreen.x, this.mousePosScreen.y);

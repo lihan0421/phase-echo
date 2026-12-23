@@ -114,7 +114,7 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l03: {
     id: 'story_l03',
-    title: 'JT8-3 · 源石晶簇',
+    title: 'JT8-3 · 源石猎犬',
     subtitle: 'ACT I // URSUS TUNDRA',
     bg: './assets/art/cg-chernobog.webp',
     bgm: 'story',
@@ -136,7 +136,7 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   story_l04: {
     id: 'story_l04',
     title: 'JT8-4 · 折光之棱',
-    subtitle: 'ACT I // URSUS TUNDRA',
+    subtitle: 'ACT II // CHERNOBOG RUINS',
     bg: './assets/art/cg-chernobog.webp',
     bgm: 'story',
     lines: [
@@ -162,7 +162,7 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l05: {
     id: 'story_l05',
-    title: 'JT8-5 · 切城废墟',
+    title: 'JT8-5 · 切城侦影',
     subtitle: 'ACT II // CHERNOBOG RUINS',
     bg: './assets/art/cg-chernobog.webp',
     bgm: 'story',
@@ -183,7 +183,7 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l06: {
     id: 'story_l06',
-    title: 'JT8-6 · 防爆闸门',
+    title: 'JT8-6 · 狙击封锁',
     subtitle: 'ACT II // CHERNOBOG RUINS',
     bg: './assets/art/cg-chernobog.webp',
     bgm: 'story',
@@ -204,8 +204,8 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l07: {
     id: 'story_l07',
-    title: 'JT8-7 · 国度之影',
-    subtitle: 'ACT II // CHERNOBOG RUINS',
+    title: 'JT8-7 · 赤炉信标',
+    subtitle: 'ACT III // SARKAZ KILN',
     bg: './assets/art/cg-chernobog.webp',
     bgm: 'story',
     lines: [
@@ -225,10 +225,10 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l08: {
     id: 'story_l08',
-    title: 'JT8-8 · 双焰交响',
-    subtitle: 'ACT II // CHERNOBOG RUINS',
+    title: 'JT8-8 · 熔岩突围',
+    subtitle: 'ACT III // SARKAZ KILN',
     bg: './assets/art/cg-chernobog.webp',
-    bgm: 'story',
+    bgm: 'climax',
     lines: [
       {
         id: 's08_1',
@@ -246,15 +246,15 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l09: {
     id: 'story_l09',
-    title: 'JT8-9 · 折射圣堂',
-    subtitle: 'ACT III // CORE CITADEL',
+    title: 'JT8-9 · 绝望的盾卫（爱国者）',
+    subtitle: 'ACT III // BOSS BRIEFING',
     bg: './assets/art/cg-chernobog.webp',
-    bgm: 'story',
+    bgm: 'climax',
     lines: [
       {
         id: 's09_1',
         speaker: 'frostnova',
-        text: '已突入核心城指挥塔。多面源石棱镜构成的回廊会把每一次挥剑放大数倍。',
+        text: '已突入赤炉核心。温迪戈遗孤爱国者守在前方——他的长戟与盾击会撕裂整条防线，务必用技能与干涉破防！',
         side: 'right',
       },
       {
@@ -267,15 +267,15 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l10: {
     id: 'story_l10',
-    title: 'JT8-10 · 帝国利刃',
-    subtitle: 'ACT III // CORE CITADEL',
+    title: 'JT8-10 · 极光冰渊',
+    subtitle: 'ACT IV // FROZEN GLACIER',
     bg: './assets/art/cg-chernobog.webp',
     bgm: 'story',
     lines: [
       {
         id: 's10_1',
         speaker: 'narrator',
-        text: '指挥塔深处弥漫着「国度」的压迫。两尊帝国利刃守护着通往王座的最终防线。',
+        text: '指挥塔深处弥漫着「国度」的压迫。极光冰渊中潜伏着帝国利刃与远距狙击手。',
         side: 'center',
       },
       {
@@ -288,10 +288,10 @@ export const STORY_SCENES: Record<string, StoryScene> = {
   },
   story_l11: {
     id: 'story_l11',
-    title: 'JT8-11 · 灰烬之誓',
-    subtitle: 'ACT III // CORE CITADEL',
+    title: 'JT8-11 · 凛冬共鸣',
+    subtitle: 'ACT IV // FROZEN GLACIER',
     bg: './assets/art/cg-chernobog.webp',
-    bgm: 'climax',
+    bgm: 'story',
     lines: [
       {
         id: 's11_1',
@@ -305,6 +305,21 @@ export const STORY_SCENES: Record<string, StoryScene> = {
         text: '放弃无谓的挣扎吧。只要乌萨斯还在流血，黑蛇就永远不会死去！',
         side: 'right',
       },
+    ],
+  },
+  story_l12: {
+    id: 'story_l12',
+    title: 'JT8-12 · 双晶裂谷',
+    subtitle: 'ACT IV // FROZEN GLACIER',
+    bg: './assets/art/cg-chernobog.webp',
+    bgm: 'story',
+    lines: [
+      {
+        id: 's03_1',
+        speaker: 'talulah',
+        text: '这些高密度源石晶簇封死了雪原通道……冰冷得像乌萨斯的铁律。',
+        side: 'left',
+      },
       {
         id: 's11_3',
         speaker: 'talulah',
@@ -313,10 +328,52 @@ export const STORY_SCENES: Record<string, StoryScene> = {
       },
     ],
   },
-  story_l12: {
-    id: 'story_l12',
-    title: 'JT8-12 · 终焉之炎',
-    subtitle: 'ACT III // FINAL OPERATION',
+  story_l13: {
+    id: 'story_l13',
+    title: 'JT8-13 · 塔尖围城',
+    subtitle: 'ACT V // CORE CITADEL',
+    bg: './assets/art/cg-chernobog.webp',
+    bgm: 'climax',
+    lines: [
+      {
+        id: 's10_1',
+        speaker: 'narrator',
+        text: '核心城警报拉响，敌方援军正在逼近。守住阵地直至升降梯解锁！',
+        side: 'center',
+      },
+      {
+        id: 's10_2',
+        speaker: 'talulah',
+        text: '乌萨斯的阴影……只要我的剑还在燃烧，就休想再踏前一步！',
+        side: 'left',
+      },
+    ],
+  },
+  story_l14: {
+    id: 'story_l14',
+    title: 'JT8-14 · 灰烬之誓',
+    subtitle: 'ACT V // CORE CITADEL',
+    bg: './assets/art/cg-chernobog.webp',
+    bgm: 'climax',
+    lines: [
+      {
+        id: 's11_1',
+        speaker: 'frostnova',
+        text: '最后两道谐振防爆锁就在内侧。塔露拉，雪怪小队与你同在……请务必活下去。',
+        side: 'right',
+      },
+      {
+        id: 's11_3',
+        speaker: 'talulah',
+        text: '那我就亲手把你连同过去一起，烧成明天的灰烬！',
+        side: 'left',
+      },
+    ],
+  },
+  story_l15: {
+    id: 'story_l15',
+    title: 'JT8-15 · 终焉之炎（黑蛇）',
+    subtitle: 'ACT V // FINAL BOSS',
     bg: './assets/art/cg-finale.webp',
     bgm: 'climax',
     lines: [

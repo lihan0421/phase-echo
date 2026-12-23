@@ -1,5 +1,14 @@
 import { dist } from './geometry';
-import type { BiomeId, DampenerZone, EnemyKind, HarmonicSwitch, LevelDef, Vec2, WallSegment } from './types';
+import type {
+  BiomeId,
+  DampenerZone,
+  EnemyKind,
+  HarmonicSwitch,
+  LevelDef,
+  ResonancePylon,
+  Vec2,
+  WallSegment,
+} from './types';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -21,10 +30,66 @@ function key(c: number, r: number): string {
   return `${c},${r}`;
 }
 
+const BIOMES: BiomeId[] = ['tundra', 'chernobog', 'sarkaz', 'glacier', 'citadel'];
+
+function generateBossArena(floorNumber: number, seed: number): LevelDef {
+  const isSnake = (Math.floor(floorNumber / 5) % 2) === 0;
+  const biome: BiomeId = isSnake ? 'citadel' : 'sarkaz';
+  const width = 1140;
+  const height = 700;
+  const pad = 24;
+  const baseHp = isSnake ? 155 : 115;
+  const scaledHp = Math.round(baseHp + (floorNumber - 5) * 14);
+
+  return {
+    id: `endless-boss-${floorNumber}-${seed}`,
+    index: floorNumber,
+    code: `IS-${floorNumber}`,
+    biome,
+    objectiveType: 'boss',
+    name: isSnake ? `黑蛇幻影 · 第 ${floorNumber} 层` : `温迪戈遗影 · 第 ${floorNumber} 层`,
+    subtitle: `BOSS FLOOR ${floorNumber} // ${isSnake ? 'BLACK SNAKE' : 'PATRIOT'}`,
+    hint: `【首领层】击败 ${isSnake ? '不死的黑蛇' : '爱国者'} 即可晋升下一层并领取稀有收藏品！`,
+    width,
+    height,
+    spawn: { x: 170, y: height * 0.5 },
+    exit: { x: width - 140, y: height * 0.5 },
+    exitRadius: 32,
+    walls: [
+      { id: `eb-${floorNumber}-t`, x1: pad, y1: pad, x2: width - pad, y2: pad, kind: 'solid' },
+      { id: `eb-${floorNumber}-r`, x1: width - pad, y1: pad, x2: width - pad, y2: height - pad, kind: 'solid' },
+      { id: `eb-${floorNumber}-b`, x1: width - pad, y1: height - pad, x2: pad, y2: height - pad, kind: 'solid' },
+      { id: `eb-${floorNumber}-l`, x1: pad, y1: height - pad, x2: pad, y2: pad, kind: 'solid' },
+      { id: `eb-${floorNumber}-p1`, x1: 360, y1: 190, x2: 360, y2: 300, kind: 'solid' },
+      { id: `eb-${floorNumber}-p2`, x1: 360, y1: 400, x2: 360, y2: 510, kind: 'solid' },
+      { id: `eb-${floorNumber}-p3`, x1: 780, y1: 190, x2: 780, y2: 300, kind: 'solid' },
+      { id: `eb-${floorNumber}-p4`, x1: 780, y1: 400, x2: 780, y2: 510, kind: 'solid' },
+      { id: `eb-${floorNumber}-r1`, x1: 450, y1: 96, x2: 690, y2: 96, kind: 'reflector' },
+      { id: `eb-${floorNumber}-r2`, x1: 450, y1: 604, x2: 690, y2: 604, kind: 'reflector' },
+    ],
+    dampeners: isSnake ? [{ id: `eb-${floorNumber}-d1`, x: 510, y: 295, w: 120, h: 110 }] : [],
+    switches: [],
+    enemies: [
+      {
+        id: `eb-boss-${floorNumber}`,
+        kind: isSnake ? 'boss_snake' : 'boss_patriot',
+        title: isSnake ? `黑蛇幻影 · IS-${floorNumber}` : `爱国者幻影 · IS-${floorNumber}`,
+        pos: { x: 860, y: height * 0.5 },
+        hp: scaledHp,
+      },
+    ],
+    isEndless: true,
+    floorNumber,
+  };
+}
+
 export function generateEndlessFloor(floorNumber: number, seed?: number): LevelDef {
   const actualSeed = (seed ?? (Date.now() ^ (floorNumber * 2654435761))) >>> 0;
-  const rng = mulberry32(actualSeed);
+  if (floorNumber > 0 && floorNumber % 5 === 0) {
+    return generateBossArena(floorNumber, actualSeed);
+  }
 
+  const rng = mulberry32(actualSeed);
   const cols = floorNumber <= 2 ? 3 : floorNumber <= 5 ? 3 : 4;
   const rows = floorNumber <= 2 ? 2 : 3;
   const roomW = 340;
@@ -39,7 +104,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     y: pad + r * roomH + roomH * 0.5,
   });
 
-  // Track open passages between adjacent cells
   const openEdges = new Set<string>();
   const edgeKey = (c1: number, r1: number, c2: number, r2: number) => {
     const a = `${c1},${r1}`;
@@ -47,7 +111,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     return a < b ? `${a}|${b}` : `${b}|${a}`;
   };
 
-  // Build spanning tree using randomized DFS
   const visited = new Set<string>();
   const stack: Cell[] = [{ c: 0, r: 0 }];
   visited.add(key(0, 0));
@@ -76,7 +139,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     stack.push(next);
   }
 
-  // Add extra loop edges so stealth flanking routes exist
   const extraEdges = Math.max(1, Math.floor(totalCells * 0.35));
   for (let i = 0; i < extraEdges; i++) {
     const c = Math.floor(rng() * cols);
@@ -89,7 +151,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     }
   }
 
-  // BFS from (0,0) to find farthest room for exit
   const distMap = new Map<string, number>();
   const parentMap = new Map<string, Cell>();
   const queue: Cell[] = [{ c: 0, r: 0 }];
@@ -121,13 +182,11 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
 
   const spawn = cellCenter(0, 0);
   const exit = cellCenter(farthest.c, farthest.r);
+  const objectiveType = floorNumber >= 2 && floorNumber % 3 === 0 ? 'resonance_nodes' : 'escape';
 
-  // Track which edge leads into Exit (optional harmonic gate on floor >= 2)
   const exitParent = parentMap.get(key(farthest.c, farthest.r));
   let gateEdgeKey: string | null = null;
-  if (floorNumber >= 2 && exitParent) {
-    // Only lock Exit with a harmonic gate if ALL open edges into exit can be sealed by that one edge,
-    // OR seal a crystal barrier / gate on the corridor while placing switch in a non-exit room.
+  if (objectiveType === 'escape' && floorNumber >= 2 && exitParent) {
     const exitOpenNeighbors = dirs
       .map((d) => ({ c: farthest.c + d.dc, r: farthest.r + d.dr }))
       .filter((n) => n.c >= 0 && n.c < cols && n.r >= 0 && n.r < rows && openEdges.has(edgeKey(farthest.c, farthest.r, n.c, n.r)));
@@ -139,7 +198,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
   const walls: Omit<WallSegment, 'illumination'>[] = [];
   let wallId = 0;
 
-  // Outer perimeter
   walls.push(
     { id: `e${floorNumber}-top`, x1: pad, y1: pad, x2: width - pad, y2: pad, kind: 'solid' },
     { id: `e${floorNumber}-right`, x1: width - pad, y1: pad, x2: width - pad, y2: height - pad, kind: 'solid' },
@@ -178,7 +236,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     });
   }
 
-  // Vertical internal walls
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols - 1; c++) {
       const wx = pad + (c + 1) * roomW;
@@ -204,7 +261,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     }
   }
 
-  // Horizontal internal walls
   for (let r = 0; r < rows - 1; r++) {
     for (let c = 0; c < cols; c++) {
       const wy = pad + (r + 1) * roomH;
@@ -230,7 +286,6 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     }
   }
 
-  // Place accent Reflector Walls and Dampener Zones inside non-spawn rooms
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const center = cellCenter(c, r);
@@ -275,9 +330,30 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     }
   }
 
-  // Populate enemies scaled by floor number (never within 220px of spawn)
+  const pylons: Omit<ResonancePylon, 'activated' | 'charge' | 'illumination' | 'pulsePhase'>[] = [];
+  if (objectiveType === 'resonance_nodes') {
+    const candidates: Cell[] = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if ((c === 0 && r === 0) || (c === farthest.c && r === farthest.r)) continue;
+        candidates.push({ c, r });
+      }
+    }
+    const targetPylons = Math.min(3, candidates.length);
+    for (let i = 0; i < targetPylons; i++) {
+      const idx = Math.floor(rng() * candidates.length);
+      const cell = candidates.splice(idx, 1)[0];
+      const cc = cellCenter(cell.c, cell.r);
+      pylons.push({
+        id: `ep-${floorNumber}-${i}`,
+        pos: { x: cc.x, y: cc.y },
+        radius: 24,
+      });
+    }
+  }
+
   const enemies: LevelDef['enemies'] = [];
-  const targetEnemies = Math.min(2 + floorNumber, Math.max(2, totalCells + 1));
+  const targetEnemies = Math.min(2 + floorNumber, Math.max(2, totalCells + 2));
   const candidateCells: Cell[] = [];
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -289,6 +365,13 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     }
   }
 
+  const enemyPool: EnemyKind[] =
+    floorNumber <= 1
+      ? ['stalker', 'hound']
+      : floorNumber <= 2
+        ? ['stalker', 'hound', 'resonator', 'sniper']
+        : ['stalker', 'hound', 'resonator', 'sniper', 'drone', 'lurker'];
+
   for (let i = 0; i < targetEnemies && candidateCells.length > 0; i++) {
     const cell = candidateCells[i % candidateCells.length];
     const center = cellCenter(cell.c, cell.r);
@@ -298,13 +381,9 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     if (dist(pos, spawn) < 220) continue;
     if (dist(pos, exit) < 42) pos.x += 58;
 
-    let kind: EnemyKind = 'stalker';
-    const roll = rng();
-    if (floorNumber >= 2 && roll > 0.66) kind = 'resonator';
-    else if (floorNumber >= 3 && roll < 0.3) kind = 'lurker';
-
+    const kind = enemyPool[Math.floor(rng() * enemyPool.length)];
     const patrolPoints =
-      kind === 'lurker'
+      kind === 'lurker' || kind === 'sniper'
         ? undefined
         : [
             { x: center.x - 68, y: center.y + (rng() - 0.5) * 60 },
@@ -321,16 +400,18 @@ export function generateEndlessFloor(floorNumber: number, seed?: number): LevelD
     });
   }
 
-  const biomes: BiomeId[] = ['tundra', 'chernobog', 'citadel'];
-  const biome = biomes[Math.floor((floorNumber - 1) / 2) % biomes.length];
+  const biome = BIOMES[(floorNumber - 1) % BIOMES.length];
 
   return {
     id: `endless-${floorNumber}-${actualSeed}`,
     index: floorNumber,
     code: `IS-${floorNumber}`,
     biome,
+    objectiveType,
+    pylons: pylons.length > 0 ? pylons : undefined,
     name: `黑蛇回廊 · 第 ${floorNumber} 层`,
     subtitle: `FLOOR ${floorNumber} // ${biome.toUpperCase()}`,
+    hint: objectiveType === 'resonance_nodes' ? '激活全部共鸣节点以解锁撤离点！' : undefined,
     width,
     height,
     spawn,

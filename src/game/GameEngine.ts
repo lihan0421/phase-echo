@@ -18,27 +18,42 @@ import {
   type InterferenceState,
 } from './interference';
 import { computeRelicModifiers } from './relics';
+import { computeTalentModifiers } from './talents';
 import type {
   Beacon,
   DampenerZone,
   Enemy,
+  EnemyProjectile,
   FloatingText,
   GameMode,
   HarmonicSwitch,
+  HazardZone,
   LevelDef,
   NullZone,
+  ObjectiveType,
   Particle,
   Phase,
   RelicId,
   RelicModifiers,
+  ResonancePylon,
   RunStats,
   ScreenState,
   ShockBurst,
+  SwordSlash,
+  TalentId,
+  TalentModifiers,
   TrailPoint,
   Vec2,
   WallSegment,
   Wave,
 } from './types';
+
+export interface BossHudInfo {
+  name: string;
+  hp: number;
+  maxHp: number;
+  phase: 1 | 2;
+}
 
 export interface HudSnapshot {
   screen: ScreenState;
@@ -48,6 +63,19 @@ export interface HudSnapshot {
   levelSubtitle: string;
   levelIndex: number;
   hint?: string;
+  objectiveType: ObjectiveType;
+  pylonsDone: number;
+  pylonsTotal: number;
+  surviveRemaining: number;
+  exitUnlocked: boolean;
+  hp: number;
+  maxHp: number;
+  sp: number;
+  maxSp: number;
+  skill1CdPct: number;
+  skill2CdPct: number;
+  skill3Ready: boolean;
+  boss: BossHudInfo | null;
   beaconPhase: Phase;
   beaconsReady: number;
   maxBeacons: number;
@@ -80,17 +108,34 @@ export class GameEngine {
   public playerFacing = 0;
   public readonly playerRadius = 13;
 
+  public hp = 3;
+  public maxHp = 3;
+  public invulnTimer = 0;
+  public sp = 35;
+  public readonly maxSp = 100;
+  public reviveAvailable = false;
+
+  public skill1Cd = 0;
+  public skill2Cd = 0;
+  public readonly skill1BaseCd = 7.5;
+  public readonly skill2BaseCd = 5.5;
+
   public walls: WallSegment[] = [];
   public dampeners: DampenerZone[] = [];
   public switches: HarmonicSwitch[] = [];
+  public pylons: ResonancePylon[] = [];
   public enemies: Enemy[] = [];
   public waves: Wave[] = [];
   public beacons: Beacon[] = [];
   public nullZones: NullZone[] = [];
   public shockBursts: ShockBurst[] = [];
+  public swordSlashes: SwordSlash[] = [];
+  public enemyProjectiles: EnemyProjectile[] = [];
+  public hazardZones: HazardZone[] = [];
   public particles: Particle[] = [];
   public floatingTexts: FloatingText[] = [];
   public playerTrail: TrailPoint[] = [];
+
   public hitStopTimer = 0;
   public screenFlash = 0;
   public screenFlashColor = '#fde047';
@@ -103,6 +148,7 @@ export class GameEngine {
   public beaconPhase: Phase = 1;
   public activeRelics: RelicId[] = [];
   public modifiers: RelicModifiers = computeRelicModifiers([]);
+  public talentMods: TalentModifiers = computeTalentModifiers(1, []);
   public shieldReady = false;
   public echoCloakTimer = 0;
 
@@ -117,6 +163,9 @@ export class GameEngine {
   public playerInNullZone = false;
   public playerInDampener = false;
 
+  public surviveRemaining = 0;
+  public bossDefeatedTimer = -1;
+
   public stats: RunStats = {
     elapsedTime: 0,
     pulsesFired: 0,
@@ -125,9 +174,11 @@ export class GameEngine {
     crystalsBroken: 0,
     enemiesStunned: 0,
     floorNumber: 1,
+    xpEarned: 0,
+    shardsEarned: 0,
+    bossDefeated: false,
   };
 
-  // Menu demo background simulation state
   private demoTimer = 0;
   private pulseCooldown = 0;
   private beaconCooldown = 0;
@@ -135,6 +186,11 @@ export class GameEngine {
   private trailTimer = 0;
   private nextBeaconId = 1;
   private nextFloatId = 1;
+  private nextSlashId = 1;
+  private nextProjId = 1;
+  private nextHazardId = 1;
+  private delayedWaves: Array<{ timer: number; pos: Vec2; phase: Phase; range: number; speed: number; source: Wave['source'] }> = [];
+  private queuedCoronaRings: Array<{ timer: number; radius: number; power: number }> = [];
   private interferenceState: InterferenceState = createInterferenceState();
   private hudThrottle = 0;
   private sound: SoundEngine;
@@ -144,6 +200,10 @@ export class GameEngine {
     this.sound = sound;
     this.callbacks = callbacks;
     this.initDemoWaves();
+  }
+
+  public setProgression(level: number, unlockedTalents: TalentId[]): void {
+    this.talentMods = computeTalentModifiers(level, unlockedTalents);
   }
 
   private initDemoWaves(): void {
@@ -158,12 +218,52 @@ export class GameEngine {
     return clamp((worldX - this.playerPos.x) / 420, -1, 1);
   }
 
+  public getSkill1MaxCd(): number {
+    return this.skill1BaseCd * this.talentMods.skillCdMult;
+  }
+
+  public getSkill2MaxCd(): number {
+    return this.skill2BaseCd * this.talentMods.skillCdMult;
+  }
+
+  public getDashMaxCd(): number {
+    return 1.45 * this.talentMods.dashCdMult;
+  }
+
+  public isExitUnlocked(): boolean {
+    if (!this.level) return false;
+    if (this.level.objectiveType === 'escape') return true;
+    if (this.level.objectiveType === 'resonance_nodes') {
+      return this.pylons.every((p) => p.activated);
+    }
+    if (this.level.objectiveType === 'survive') {
+      return this.surviveRemaining <= 0;
+    }
+    if (this.level.objectiveType === 'boss') {
+      const boss = this.enemies.find((e) => e.isBoss);
+      return !boss || boss.hp <= 0;
+    }
+    return true;
+  }
+
+  private addSp(amount: number): void {
+    this.sp = clamp(this.sp + amount * this.talentMods.spGainMult, 0, this.maxSp);
+  }
+
   public loadLevel(level: LevelDef, mode: GameMode, relics: RelicId[] = [], preserveStats = false): void {
     this.level = level;
     this.mode = mode;
     this.activeRelics = [...relics];
     this.modifiers = computeRelicModifiers(this.activeRelics);
     this.shieldReady = this.modifiers.hasHarmonicShield;
+
+    this.maxHp = 3 + this.talentMods.maxHpBonus;
+    this.hp = this.maxHp;
+    this.invulnTimer = 0;
+    this.sp = level.objectiveType === 'boss' ? 50 : 35;
+    this.reviveAvailable = this.talentMods.reviveOnce;
+    this.skill1Cd = 0;
+    this.skill2Cd = 0;
 
     this.playerPos = { x: level.spawn.x, y: level.spawn.y };
     this.playerVel = { x: 0, y: 0 };
@@ -183,33 +283,96 @@ export class GameEngine {
       illumination: 0.55,
       pulsePhase: Math.random() * Math.PI * 2,
     }));
-
-    this.enemies = level.enemies.map((e) => ({
-      id: e.id,
-      kind: e.kind,
-      pos: { x: e.pos.x, y: e.pos.y },
-      vel: { x: 0, y: 0 },
-      facing: 0,
-      radius: e.kind === 'resonator' ? 16 : e.kind === 'lurker' ? 14 : 13,
-      state: e.kind === 'lurker' ? 'idle' : e.patrolPoints && e.patrolPoints.length > 0 ? 'patrol' : 'idle',
-      targetPos: null,
-      illumination: 0.12,
-      stunTimer: 0,
-      deafTimer: 0,
-      alertTimer: 0,
-      pulseTimer: (e.pulseInterval ?? 2.8) - (e.pulseOffset ?? 0),
-      pulseInterval: e.pulseInterval ?? 2.8,
-      patrolPoints: e.patrolPoints ? e.patrolPoints.map((p) => ({ ...p })) : [],
-      patrolIdx: 0,
-      awake: e.kind !== 'lurker',
-      baseSpeed: e.kind === 'stalker' ? 148 : e.kind === 'lurker' ? 182 : 72,
-      hitFlash: 0,
+    this.pylons = (level.pylons ?? []).map((p) => ({
+      ...p,
+      activated: false,
+      charge: 0,
+      illumination: 0.6,
+      pulsePhase: Math.random() * Math.PI * 2,
     }));
+
+    this.surviveRemaining = level.objectiveType === 'survive' ? (level.surviveDuration ?? 30) : 0;
+    this.bossDefeatedTimer = -1;
+
+    this.enemies = level.enemies.map((e) => {
+      const isBoss = e.kind === 'boss_patriot' || e.kind === 'boss_snake';
+      const defaultHp = e.kind === 'boss_snake' ? 165 : e.kind === 'boss_patriot' ? 120 : 1;
+      const hp = e.hp ?? defaultHp;
+      const baseSpeed =
+        e.kind === 'hound'
+          ? 208
+          : e.kind === 'stalker'
+            ? 148
+            : e.kind === 'lurker'
+              ? 182
+              : e.kind === 'drone'
+                ? 112
+                : e.kind === 'sniper'
+                  ? 64
+                  : e.kind === 'boss_patriot'
+                    ? 98
+                    : e.kind === 'boss_snake'
+                      ? 106
+                      : 72;
+
+      return {
+        id: e.id,
+        kind: e.kind,
+        pos: { x: e.pos.x, y: e.pos.y },
+        vel: { x: 0, y: 0 },
+        facing: e.pos.x > level.spawn.x ? Math.PI : 0,
+        radius:
+          e.kind === 'boss_patriot'
+            ? 30
+            : e.kind === 'boss_snake'
+              ? 28
+              : e.kind === 'resonator'
+                ? 16
+                : e.kind === 'drone'
+                  ? 15
+                  : e.kind === 'lurker'
+                    ? 14
+                    : 13,
+        state: e.kind === 'lurker' ? 'idle' : e.patrolPoints && e.patrolPoints.length > 0 ? 'patrol' : 'idle',
+        targetPos: null,
+        illumination: isBoss ? 0.9 : 0.14,
+        stunTimer: 0,
+        deafTimer: 0,
+        alertTimer: 0,
+        pulseTimer:
+          isBoss
+            ? 2.4
+            : (e.pulseInterval ?? 2.8) - (e.pulseOffset ?? 0),
+        pulseInterval:
+          e.kind === 'boss_snake' ? 3.2 : e.kind === 'boss_patriot' ? 4.4 : e.pulseInterval ?? 2.8,
+        patrolPoints: e.patrolPoints ? e.patrolPoints.map((p) => ({ ...p })) : [],
+        patrolIdx: 0,
+        awake: e.kind !== 'lurker',
+        baseSpeed,
+        hitFlash: 0,
+        hp,
+        maxHp: hp,
+        phase: 1,
+        isBoss,
+        aimTimer: 0,
+        aimTarget: null,
+        attackCooldown: 1.6,
+        searchAngle: e.searchAngle ?? 0,
+        searchSweepSpeed: e.searchSweepSpeed ?? 1.25,
+        searchRange: e.searchRange ?? 165,
+        title: e.title,
+      };
+    });
 
     this.waves = [];
     this.beacons = [];
     this.nullZones = [];
     this.shockBursts = [];
+    this.swordSlashes = [];
+    this.enemyProjectiles = [];
+    this.hazardZones = [];
+    this.delayedWaves = [];
+    this.queuedCoronaRings = [];
     this.particles = [];
     this.floatingTexts = [];
     this.playerTrail = [];
@@ -239,22 +402,36 @@ export class GameEngine {
         crystalsBroken: 0,
         enemiesStunned: 0,
         floorNumber: level.floorNumber ?? level.index,
+        xpEarned: 0,
+        shardsEarned: 0,
+        bossDefeated: false,
       };
     } else {
       this.stats.floorNumber = level.floorNumber ?? level.index;
+      this.stats.bossDefeated = false;
     }
 
-    // Emit a gentle opening sonar ping so player immediately perceives surrounding geometry
-    this.spawnWave(this.playerPos, 1, 'player', 260 * this.modifiers.waveRangeMult, 310);
+    this.spawnWave(this.playerPos, 1, 'player', 260 * this.getWaveRangeMult(), 310);
     this.screen = 'playing';
     this.emitHud();
+  }
+
+  private getWaveRangeMult(): number {
+    return this.modifiers.waveRangeMult * this.talentMods.waveRangeMult;
   }
 
   public setScreen(screen: ScreenState): void {
     this.screen = screen;
     this.isAimingBeacon = false;
     this.sound.setNullZoneEffect(false);
-    if (screen === 'menu' || screen === 'level_select' || screen === 'story_archive' || screen === 'story' || screen === 'guide') {
+    if (
+      screen === 'menu' ||
+      screen === 'level_select' ||
+      screen === 'story_archive' ||
+      screen === 'story' ||
+      screen === 'guide' ||
+      screen === 'talents'
+    ) {
       this.initDemoWaves();
     }
     this.emitHud();
@@ -289,12 +466,13 @@ export class GameEngine {
 
   public emitPlayerPulse(phase: Phase): boolean {
     if (this.screen !== 'playing' || this.pulseCooldown > 0) return false;
-    const maxRange = 290 * this.modifiers.waveRangeMult;
+    const maxRange = 290 * this.getWaveRangeMult();
     this.spawnWave(this.playerPos, phase, 'player', maxRange, 330);
     this.pulseCooldown = 0.28;
     this.castAnimTimer = 0.28;
     this.castAnimPhase = phase;
     this.stats.pulsesFired++;
+    this.addSp(4);
 
     if (phase === -1 && this.modifiers.echoCloakDuration > 0) {
       this.echoCloakTimer = this.modifiers.echoCloakDuration;
@@ -307,6 +485,83 @@ export class GameEngine {
     return true;
   }
 
+  /** Skill 1: 照霎白夜 — Dual-phase wave (+ then delayed −) to effortlessly weave Silence zones */
+  public useSkill1(): boolean {
+    if (this.screen !== 'playing' || this.skill1Cd > 0) return false;
+    this.skill1Cd = this.getSkill1MaxCd();
+    this.castAnimTimer = 0.34;
+    this.castAnimPhase = 1;
+    const range = 310 * this.getWaveRangeMult();
+    this.spawnWave(this.playerPos, 1, 'player', range, 340);
+    this.delayedWaves.push({
+      timer: 0.38,
+      pos: { x: this.playerPos.x, y: this.playerPos.y },
+      phase: -1,
+      range: range * 0.96,
+      speed: 335,
+      source: 'player',
+    });
+    this.stats.pulsesFired += 2;
+    this.addSp(8);
+    this.sound.playPulse(1, 0, false);
+    this.spawnFloatingText(this.playerPos, '照霎白夜', '#fde047', 'SKILL 1', 1.05);
+    this.spawnRingParticle(this.playerPos, '#f59e0b', 42);
+    this.emitHud();
+    return true;
+  }
+
+  /** Skill 2: 阂断骤雪 — Piercing blazing sword wave damaging Bosses, breaking crystals & activating switches/pylons */
+  public useSkill2(): boolean {
+    if (this.screen !== 'playing' || this.skill2Cd > 0) return false;
+    this.skill2Cd = this.getSkill2MaxCd();
+    this.castAnimTimer = 0.3;
+    this.castAnimPhase = 1;
+    const dir = { x: Math.cos(this.playerFacing), y: Math.sin(this.playerFacing) };
+    const slash: SwordSlash = {
+      id: this.nextSlashId++,
+      pos: { x: this.playerPos.x + dir.x * 20, y: this.playerPos.y + dir.y * 20 },
+      dir,
+      speed: 520,
+      radius: 26,
+      ttl: 0.92,
+      maxTtl: 0.92,
+      phase: 1,
+      damage: Math.round(18 * this.talentMods.bossDmgMult),
+      hitEnemies: new Set(),
+    };
+    this.swordSlashes.push(slash);
+    this.addSp(10);
+    this.cameraShake = Math.max(this.cameraShake, 6);
+    this.sound.playPulse(1, 0, false);
+    this.spawnFloatingText(this.playerPos, '阂断骤雪', '#fda4af', 'SKILL 2', 1.05);
+    this.emitHud();
+    return true;
+  }
+
+  /** Skill 3: 日冕重烈 — 100 SP ultimate releasing 3–4 sequential Constructive ShockBurst rings */
+  public useSkill3(): boolean {
+    if (this.screen !== 'playing' || this.sp < this.maxSp) return false;
+    this.sp = 0;
+    this.castAnimTimer = 0.55;
+    this.castAnimPhase = 1;
+    this.cameraShake = Math.max(this.cameraShake, 18);
+    this.screenFlash = 0.5;
+    this.screenFlashColor = '#fde047';
+    this.spawnFloatingText(this.playerPos, '日冕重烈', '#fef08a', 'ULTIMATE', 1.32);
+    this.callbacks.onVoiceBark?.('bark_shock_1');
+
+    const rings = this.talentMods.coronaRings;
+    for (let i = 0; i < rings; i++) {
+      this.queuedCoronaRings.push({
+        timer: i * 0.28,
+        radius: (130 + i * 38) * this.modifiers.shockRadiusMult * this.talentMods.shockRadiusMult,
+        power: i === rings - 1 ? 1.45 : 1.0,
+      });
+    }
+    this.emitHud();
+    return true;
+  }
+
   public triggerEmberDash(): boolean {
     if (this.screen !== 'playing' || this.dashCooldown > 0 || this.dashTimer > 0) return false;
     const moveLen = Math.hypot(this.moveInput.x, this.moveInput.y);
@@ -315,14 +570,124 @@ export class GameEngine {
     } else {
       this.dashDir = { x: Math.cos(this.playerFacing), y: Math.sin(this.playerFacing) };
     }
+    const startPos = { x: this.playerPos.x, y: this.playerPos.y };
     this.playerFacing = Math.atan2(this.dashDir.y, this.dashDir.x);
     this.dashTimer = 0.16;
-    this.dashCooldown = 1.45;
+    this.dashCooldown = this.getDashMaxCd();
     this.spawnParticles(this.playerPos, '#f59e0b', 12, 40, 155, 'spark');
     this.spawnFloatingText(this.playerPos, '焰步', '#fde047', 'DASH', 0.82);
     this.sound.playBeaconThrow();
+
+    // Shadow Capstone (shadow_4): leave behind a fast-fuse negative beacon
+    if (this.talentMods.dashDropsBeacon) {
+      this.beacons.push({
+        id: this.nextBeaconId++,
+        pos: startPos,
+        startPos,
+        target: startPos,
+        flightTime: 0,
+        flightDuration: 0.05,
+        phase: -1,
+        fuseTimer: 0.42,
+        maxFuse: 0.42,
+        landed: true,
+        detonated: false,
+        echoPending: false,
+        echoTimer: 0,
+        illumination: 1,
+      });
+    }
+
     this.emitHud();
     return true;
+  }
+
+  public damagePlayer(amount: number, sourcePos?: Vec2): void {
+    if (this.screen !== 'playing' || !this.level) return;
+    if (this.dashTimer > 0.02 || this.invulnTimer > 0) return;
+
+    if (this.shieldReady) {
+      this.shieldReady = false;
+      this.invulnTimer = 1.05;
+      this.triggerProtectiveBurst('残盾抵挡', 'SHIELD');
+      this.callbacks.onVoiceBark?.('bark_shield_1');
+      this.emitHud();
+      return;
+    }
+
+    this.hp = Math.max(0, this.hp - amount);
+    this.invulnTimer = 1.15;
+    this.cameraShake = Math.max(this.cameraShake, 14);
+    this.screenFlash = 0.36;
+    this.screenFlashColor = '#e11d48';
+    this.spawnFloatingText(this.playerPos, `-${amount} HP`, '#fb7185', 'HIT', 1.08);
+    if (sourcePos) {
+      const away = normalize({ x: this.playerPos.x - sourcePos.x, y: this.playerPos.y - sourcePos.y });
+      this.playerVel.x = away.x * 260;
+      this.playerVel.y = away.y * 260;
+    }
+
+    if (this.hp <= 0) {
+      if (this.reviveAvailable) {
+        this.reviveAvailable = false;
+        this.hp = 1;
+        this.invulnTimer = 1.65;
+        this.triggerProtectiveBurst('灰烬涅槃', 'REBIRTH');
+        this.callbacks.onVoiceBark?.('bark_shield_1');
+        this.emitHud();
+        return;
+      }
+
+      this.computeRewards(false);
+      this.sound.setNullZoneEffect(false);
+      this.sound.playDefeat();
+      this.callbacks.onVoiceBark?.('bark_defeat_1');
+      this.callbacks.onGameOver({ ...this.stats }, this.level);
+      return;
+    }
+
+    this.sound.playEnemyAlert('stalker', 0);
+    this.emitHud();
+  }
+
+  private triggerProtectiveBurst(text: string, subtext: string): void {
+    this.cameraShake = 16;
+    this.hitStopTimer = 0.048;
+    this.screenFlash = 0.42;
+    this.screenFlashColor = '#fde047';
+    const burst: ShockBurst = {
+      id: this.interferenceState.nextShockId++,
+      pos: { x: this.playerPos.x, y: this.playerPos.y },
+      radius: 175,
+      ttl: 0.72,
+      maxTtl: 0.72,
+      power: 1.5,
+    };
+    this.shockBursts.push(burst);
+    this.spawnWave(this.playerPos, 1, 'shield', 220, 360);
+    this.sound.playConstructiveShock(0);
+    this.spawnParticles(this.playerPos, '#fde047', 30, 80, 270, 'spark');
+    this.spawnFloatingText(this.playerPos, text, '#fef08a', subtext, 1.18);
+    const dummyEvents = {
+      newNullZones: [],
+      newShockBursts: [],
+      reflectedWaves: [],
+      brokenCrystals: [],
+      activatedSwitches: [],
+      activatedPylons: [],
+      stunnedEnemies: [],
+      deafenedEnemies: [],
+    };
+    applyShockBurst(
+      burst,
+      this.walls,
+      this.switches,
+      this.enemies,
+      this.modifiers,
+      dummyEvents,
+      this.pylons,
+      this.talentMods.bossDmgMult,
+    );
   }
 
   public beginBeaconAim(worldTarget: Vec2): void {
@@ -456,10 +821,10 @@ export class GameEngine {
     }
   }
 
-  private spawnFloatingText(pos: Vec2, text: string, color: string, subtext?: string, scale = 1): void {
+  private spawnFloatingText(pos: Vec2, text: string, color: string, subtext?: string, scale = 1, yOffset = 80): void {
     this.floatingTexts.push({
       id: this.nextFloatId++,
-      pos: { x: pos.x, y: pos.y - 14 },
+      pos: { x: pos.x, y: pos.y - yOffset },
       velY: -38,
       text,
       subtext,
@@ -468,6 +833,31 @@ export class GameEngine {
       maxLife: 1.05,
       scale,
     });
+  }
+
+  private computeRewards(victory: boolean): void {
+    const baseXp = victory ? 55 + (this.level?.index ?? 1) * 14 : 18;
+    const bonusXp =
+      this.stats.constructiveCount * 4 +
+      this.stats.destructiveCount * 4 +
+      (this.stats.bossDefeated ? 110 : 0);
+    const baseShards = victory ? 22 + (this.level?.index ?? 1) * 4 : 8;
+    const bonusShards = this.stats.crystalsBroken * 3 + (this.stats.bossDefeated ? 50 : 0);
+    this.stats.xpEarned = baseXp + bonusXp;
+    this.stats.shardsEarned = baseShards + bonusShards;
+  }
+
+  private triggerVictory(): void {
+    if (!this.level) return;
+    this.computeRewards(true);
+    this.sound.setNullZoneEffect(false);
+    this.sound.playVictory();
+    this.callbacks.onVoiceBark?.('bark_clear_1');
+    if (this.mode === 'endless') {
+      this.callbacks.onEndlessFloorClear({ ...this.stats }, this.stats.floorNumber);
+    } else {
+      this.callbacks.onLevelComplete({ ...this.stats }, this.level);
+    }
   }
 
   public update(rawDt: number): void {
@@ -479,7 +869,8 @@ export class GameEngine {
       this.screen === 'level_select' ||
       this.screen === 'story_archive' ||
       this.screen === 'story' ||
-      this.screen === 'guide'
+      this.screen === 'guide' ||
+      this.screen === 'talents'
     ) {
       this.updateDemoBackground(realDt);
       return;
@@ -503,32 +894,55 @@ export class GameEngine {
     this.pulseCooldown = Math.max(0, this.pulseCooldown - realDt);
     this.beaconCooldown = Math.max(0, this.beaconCooldown - realDt);
     this.dashCooldown = Math.max(0, this.dashCooldown - realDt);
+    this.skill1Cd = Math.max(0, this.skill1Cd - realDt);
+    this.skill2Cd = Math.max(0, this.skill2Cd - realDt);
+    this.invulnTimer = Math.max(0, this.invulnTimer - realDt);
     this.castAnimTimer = Math.max(0, this.castAnimTimer - realDt);
     this.echoCloakTimer = Math.max(0, this.echoCloakTimer - dt);
     this.cameraShake = Math.max(0, this.cameraShake - realDt * 28);
 
+    // Passive SP trickle (stronger in Boss battles for snappy skill flow)
+    this.addSp((this.level.objectiveType === 'boss' ? 4.8 : 2.6) * dt);
+
+    if (this.level.objectiveType === 'survive' && this.surviveRemaining > 0) {
+      const prev = Math.ceil(this.surviveRemaining);
+      this.surviveRemaining = Math.max(0, this.surviveRemaining - dt);
+      if (this.surviveRemaining <= 0 && prev > 0) {
+        this.spawnFloatingText(this.level.exit, '撤离点开启！', '#38bdf8', 'EXIT UNLOCKED', 1.25);
+        this.sound.playGateOpen(0);
+      }
+    }
+
+    this.updateDelayedSkills(dt);
     this.updatePlayer(dt);
+    this.updateSwordSlashes(dt);
     this.updateBeacons(dt);
     this.updateWaves(dt);
     this.updateInterference();
     this.updateZonesAndEffects(dt);
     this.updateEnemies(dt);
+    this.updateProjectilesAndHazards(dt);
     this.updateIlluminationDecay(dt);
     this.updateParticles(dt);
     this.updateFloatingTexts(realDt);
     this.updateTrail(realDt);
     this.updateCamera(realDt);
 
-    // Check Exit Portal
-    if (dist(this.playerPos, this.level.exit) <= this.level.exitRadius + this.playerRadius - 4) {
-      this.sound.setNullZoneEffect(false);
-      this.sound.playVictory();
-      this.callbacks.onVoiceBark?.('bark_clear_1');
-      if (this.mode === 'endless') {
-        this.callbacks.onEndlessFloorClear({ ...this.stats }, this.stats.floorNumber);
-      } else {
-        this.callbacks.onLevelComplete({ ...this.stats }, this.level);
+    // Check delayed Boss kill victory celebration
+    if (this.bossDefeatedTimer > 0) {
+      this.bossDefeatedTimer -= realDt;
+      if (this.bossDefeatedTimer <= 0) {
+        this.triggerVictory();
+        return;
       }
+    }
+
+    // Check Exit Portal (if unlocked)
+    if (
+      this.isExitUnlocked() &&
+      dist(this.playerPos, this.level.exit) <= this.level.exitRadius + this.playerRadius - 4
+    ) {
+      this.triggerVictory();
       return;
     }
 
@@ -536,6 +950,158 @@ export class GameEngine {
     if (this.hudThrottle <= 0) {
       this.hudThrottle = 0.08;
       this.emitHud();
+    }
+  }
+
+  private updateDelayedSkills(dt: number): void {
+    for (let i = this.delayedWaves.length - 1; i >= 0; i--) {
+      const dw = this.delayedWaves[i];
+      dw.timer -= dt;
+      if (dw.timer <= 0) {
+        this.spawnWave(dw.pos, dw.phase, dw.source, dw.range, dw.speed);
+        this.sound.playPulse(dw.phase, 0, false);
+        this.delayedWaves.splice(i, 1);
+      }
+    }
+
+    for (let i = this.queuedCoronaRings.length - 1; i >= 0; i--) {
+      const r = this.queuedCoronaRings[i];
+      r.timer -= dt;
+      if (r.timer <= 0) {
+        const burst: ShockBurst = {
+          id: this.interferenceState.nextShockId++,
+          pos: { x: this.playerPos.x, y: this.playerPos.y },
+          radius: r.radius,
+          ttl: 0.72,
+          maxTtl: 0.72,
+          power: r.power,
+        };
+        this.shockBursts.push(burst);
+        const events = {
+          newNullZones: [],
+          newShockBursts: [],
+          reflectedWaves: [],
+          brokenCrystals: [],
+          activatedSwitches: [],
+          activatedPylons: [],
+          stunnedEnemies: [],
+          deafenedEnemies: [],
+        };
+        applyShockBurst(
+          burst,
+          this.walls,
+          this.switches,
+          this.enemies,
+          this.modifiers,
+          events,
+          this.pylons,
+          this.talentMods.bossDmgMult,
+        );
+        this.handleInterferenceOutcomes(events);
+        this.sound.playConstructiveShock(0);
+        this.cameraShake = Math.max(this.cameraShake, 12);
+        this.spawnParticles(this.playerPos, '#fde047', 24, 90, 260, 'spark');
+        this.queuedCoronaRings.splice(i, 1);
+      }
+    }
+  }
+
+  private updateSwordSlashes(dt: number): void {
+    for (let i = this.swordSlashes.length - 1; i >= 0; i--) {
+      const s = this.swordSlashes[i];
+      s.ttl -= dt;
+      s.pos.x += s.dir.x * s.speed * dt;
+      s.pos.y += s.dir.y * s.speed * dt;
+
+      // Break crystals along path
+      for (const w of this.walls) {
+        if (!isWallActive(w) || w.kind !== 'crystal') continue;
+        if (segmentDistanceToPoint(s.pos, w) <= s.radius + 6) {
+          w.broken = true;
+          w.hitFlash = 1;
+          this.stats.crystalsBroken++;
+          const mid = { x: (w.x1 + w.x2) * 0.5, y: (w.y1 + w.y2) * 0.5 };
+          this.sound.playCrystalShatter(this.getStereoPan(mid.x));
+          this.spawnParticles(mid, '#fde047', 20, 60, 220, 'shard');
+        }
+      }
+
+      // Flip switches
+      for (const sw of this.switches) {
+        if (!sw.activated && dist(s.pos, sw.pos) <= s.radius + sw.radius) {
+          sw.activated = true;
+          this.sound.playGateOpen(this.getStereoPan(sw.pos.x));
+          this.spawnFloatingText(sw.pos, '防爆门开启', '#86efac', 'GATE OPEN', 1.05);
+          for (const w of this.walls) {
+            if (w.kind === 'gate' && w.gateId === sw.gateId) {
+              w.open = true;
+              w.hitFlash = 1;
+            }
+          }
+        }
+      }
+
+      // Activate pylons
+      for (const p of this.pylons) {
+        if (!p.activated && dist(s.pos, p.pos) <= s.radius + p.radius + 4) {
+          p.activated = true;
+          p.charge = 1;
+          this.spawnFloatingText(p.pos, '节点已激活', '#38bdf8', 'PYLON ONLINE', 1.08);
+          this.sound.playGateOpen(this.getStereoPan(p.pos.x));
+          if (this.isExitUnlocked() && this.level?.objectiveType === 'resonance_nodes') {
+            this.spawnFloatingText(this.level.exit, '撤离点解锁！', '#fde047', 'EXIT READY', 1.25);
+          }
+        }
+      }
+
+      // Hit enemies
+      for (const e of this.enemies) {
+        if (s.hitEnemies.has(e.id)) continue;
+        if (dist(s.pos, e.pos) <= s.radius + e.radius) {
+          s.hitEnemies.add(e.id);
+          e.hitFlash = 1;
+          if (e.isBoss) {
+            e.hp = Math.max(0, e.hp - s.damage);
+            this.spawnFloatingText(e.pos, `-${s.damage}`, '#fde047', 'SLASH', 1.15);
+            this.spawnParticles(e.pos, '#f59e0b', 16, 60, 200, 'spark');
+            this.checkBossPhaseOrDeath(e);
+          } else {
+            e.stunTimer = Math.max(e.stunTimer, 2.8);
+            e.state = 'stunned';
+            this.stats.enemiesStunned++;
+            this.spawnFloatingText(e.pos, '斩晕', '#fde047', 'STUN', 0.9);
+          }
+          this.addSp(6);
+        }
+      }
+
+      if (s.ttl <= 0) {
+        this.swordSlashes.splice(i, 1);
+      }
+    }
+  }
+
+  private checkBossPhaseOrDeath(e: Enemy): void {
+    if (!e.isBoss) return;
+    if (e.hp <= e.maxHp * 0.5 && e.phase === 1) {
+      e.phase = 2;
+      this.cameraShake = 18;
+      this.screenFlash = 0.45;
+      this.screenFlashColor = '#e11d48';
+      this.spawnFloatingText(e.pos, '第二阶段！', '#fb7185', 'PHASE II', 1.35);
+      this.sound.playEnemyAlert(e.kind, 0);
+      this.spawnWave(e.pos, -1, 'resonator', 340, 260);
+    }
+    if (e.hp <= 0 && this.bossDefeatedTimer < 0) {
+      this.stats.bossDefeated = true;
+      this.bossDefeatedTimer = 0.9;
+      this.cameraShake = 22;
+      this.hitStopTimer = 0.08;
+      this.screenFlash = 0.6;
+      this.screenFlashColor = '#fde047';
+      this.spawnParticles(e.pos, '#fde047', 45, 90, 320, 'spark');
+      this.spawnFloatingText(e.pos, '首领击破！', '#fef08a', 'BOSS DEFEATED', 1.45);
+      this.sound.playConstructiveShock(0);
     }
   }
 
@@ -606,13 +1172,13 @@ export class GameEngine {
   private updatePlayer(dt: number): void {
     if (!this.level) return;
     const baseSpeed = this.sneakInput ? 112 : 196;
-    const speed = baseSpeed * this.modifiers.speedMult;
+    const speed = baseSpeed * this.modifiers.speedMult * this.talentMods.speedMult;
 
     const len = Math.hypot(this.moveInput.x, this.moveInput.y);
     const mag = Math.min(1, len);
     if (this.dashTimer > 0) {
       this.dashTimer -= dt;
-      const dashSpeed = 540 * this.modifiers.speedMult;
+      const dashSpeed = 540 * this.modifiers.speedMult * this.talentMods.speedMult;
       this.playerVel.x = this.dashDir.x * dashSpeed;
       this.playerVel.y = this.dashDir.y * dashSpeed;
       this.spawnParticles(this.playerPos, '#f59e0b', 2, 15, 65, 'spark');
@@ -639,12 +1205,10 @@ export class GameEngine {
       this.level.height,
     );
 
-    // Check zone states
     this.playerInDampener = isPointInDampener(this.playerPos, this.dampeners);
     this.playerInNullZone = this.nullZones.some((z) => dist(this.playerPos, z.pos) <= z.radius);
     this.sound.setNullZoneEffect(this.playerInNullZone);
 
-    // Soft footstep ripples when moving briskly outside silence
     const moveSpeed = Math.hypot(this.playerVel.x, this.playerVel.y);
     const isSneaking = this.sneakInput || moveSpeed < 130 || this.modifiers.silentSteps;
     if (moveSpeed > 28 && !isSneaking && !this.playerInNullZone && !this.playerInDampener) {
@@ -666,7 +1230,6 @@ export class GameEngine {
         if (!b.landed) {
           b.flightTime += dt;
           const t = clamp(b.flightTime / b.flightDuration, 0, 1);
-          // Ease out cubic
           const e = 1 - Math.pow(1 - t, 3);
           b.pos.x = lerp(b.startPos.x, b.target.x, e);
           b.pos.y = lerp(b.startPos.y, b.target.y, e);
@@ -688,7 +1251,7 @@ export class GameEngine {
 
           if (b.fuseTimer <= 0) {
             b.detonated = true;
-            const maxRange = 295 * this.modifiers.waveRangeMult;
+            const maxRange = 295 * this.getWaveRangeMult();
             this.spawnWave(b.pos, b.phase, 'beacon', maxRange, 330);
             this.sound.playPulse(b.phase, this.getStereoPan(b.pos.x), false);
             this.spawnRingParticle(b.pos, b.phase === 1 ? '#38bdf8' : '#f43f5e', 30);
@@ -702,7 +1265,7 @@ export class GameEngine {
         b.echoTimer -= dt;
         if (b.echoTimer <= 0) {
           b.echoPending = false;
-          const maxRange = 260 * this.modifiers.waveRangeMult;
+          const maxRange = 260 * this.getWaveRangeMult();
           this.spawnWave(b.pos, b.phase, 'beacon', maxRange, 320);
           this.sound.playPulse(b.phase, this.getStereoPan(b.pos.x), false);
           this.spawnRingParticle(b.pos, b.phase === 1 ? '#38bdf8' : '#f43f5e', 24);
@@ -719,33 +1282,30 @@ export class GameEngine {
       w.radius += w.speed * dt;
       w.energy = clamp(1 - w.radius / w.maxRadius, 0, 1);
 
-      // Dampen waves passing through acoustic dampener foam
       const inDampener = isPointInDampener(w.origin, this.dampeners);
       if (inDampener) {
         w.maxRadius = Math.min(w.maxRadius, w.radius + 36);
       }
 
-      // Illuminate walls swept by wave front
       for (let wi = 0; wi < this.walls.length; wi++) {
         const seg = this.walls[wi];
         if (!isWallActive(seg)) continue;
         const d = segmentDistanceToPoint(w.origin, seg);
         if (Math.abs(d - w.radius) < 22) {
-          const boost = w.isFootstep ? 0.45 : 0.96;
-          seg.illumination = Math.max(seg.illumination, boost);
+          seg.illumination = Math.max(seg.illumination, w.isFootstep ? 0.45 : 0.96);
         }
       }
 
-      // Illuminate switches
       for (let si = 0; si < this.switches.length; si++) {
         const sw = this.switches[si];
-        const d = dist(w.origin, sw.pos);
-        if (Math.abs(d - w.radius) < 26) {
-          sw.illumination = 1;
-        }
+        if (Math.abs(dist(w.origin, sw.pos) - w.radius) < 26) sw.illumination = 1;
       }
 
-      // Illuminate dampeners
+      for (let pi = 0; pi < this.pylons.length; pi++) {
+        const p = this.pylons[pi];
+        if (Math.abs(dist(w.origin, p.pos) - w.radius) < 26) p.illumination = 1;
+      }
+
       for (let di = 0; di < this.dampeners.length; di++) {
         const dz = this.dampeners[di];
         const cx = dz.x + dz.w * 0.5;
@@ -755,40 +1315,31 @@ export class GameEngine {
         }
       }
 
-      // Enemy perception & illumination
       const originInNull = this.nullZones.some((z) => dist(w.origin, z.pos) <= z.radius);
       for (let ei = 0; ei < this.enemies.length; ei++) {
         const e = this.enemies[ei];
+        if (e.hp <= 0) continue;
         const d = dist(w.origin, e.pos);
         if (Math.abs(d - w.radius) < 24) {
           e.illumination = Math.max(e.illumination, w.isFootstep ? 0.55 : 1);
 
-          // React to audible waves
-          if (e.stunTimer > 0 || e.deafTimer > 0) continue;
+          if (e.stunTimer > 0 || e.deafTimer > 0 || e.isBoss) continue;
           if (w.source === 'resonator' || w.source === 'shield') continue;
           if (originInNull || inDampener) continue;
           if (isPointInDampener(e.pos, this.dampeners)) continue;
-
-          // Echo Cloak protects player from Stalker aggro briefly after negative pulse
-          if (w.source === 'player' && this.echoCloakTimer > 0 && e.kind === 'stalker') continue;
-
-          const enemyInNull = this.nullZones.some((z) => dist(e.pos, z.pos) <= z.radius);
-          if (enemyInNull) continue;
+          if (w.source === 'player' && this.echoCloakTimer > 0 && (e.kind === 'stalker' || e.kind === 'hound')) continue;
+          if (this.nullZones.some((z) => dist(e.pos, z.pos) <= z.radius)) continue;
 
           if (e.kind === 'lurker') {
             if (!e.awake) {
               e.awake = true;
-              e.state = 'chase';
-              e.targetPos = { x: w.origin.x, y: w.origin.y };
-              e.alertTimer = 4.2;
               this.sound.playEnemyAlert(e.kind, this.getStereoPan(e.pos.x));
               this.callbacks.onVoiceBark?.('bark_alert_1');
-            } else {
-              e.state = 'chase';
-              e.targetPos = { x: w.origin.x, y: w.origin.y };
-              e.alertTimer = 4.0;
             }
-          } else if (e.kind === 'stalker') {
+            e.state = 'chase';
+            e.targetPos = { x: w.origin.x, y: w.origin.y };
+            e.alertTimer = 4.2;
+          } else if (e.kind === 'stalker' || e.kind === 'hound') {
             const wasCalm = e.state === 'patrol' || e.state === 'idle';
             e.state = 'alert';
             e.targetPos = { x: w.origin.x, y: w.origin.y };
@@ -813,19 +1364,29 @@ export class GameEngine {
       this.walls,
       this.switches,
       this.dampeners,
-      this.enemies,
+      this.enemies.filter((e) => e.hp > 0),
       this.nullZones,
       this.shockBursts,
       this.modifiers,
       this.interferenceState,
+      this.pylons,
+      this.talentMods.nullDurationMult,
+      this.talentMods.shockRadiusMult,
+      this.talentMods.bossDmgMult,
     );
 
     if (events.reflectedWaves.length > 0) {
       this.waves.push(...events.reflectedWaves);
     }
 
+    this.handleInterferenceOutcomes(events);
+    pruneInterferencePairs(this.interferenceState, this.waves);
+  }
+
+  private handleInterferenceOutcomes(events: ReturnType<typeof processWaveInterference>): void {
     for (const nz of events.newNullZones) {
       this.stats.destructiveCount++;
+      this.addSp(6);
       this.sound.playDestructiveNull(this.getStereoPan(nz.pos.x));
       this.spawnParticles(nz.pos, '#e11d48', 14, 18, 65, 'null');
       this.spawnFloatingText(nz.pos, '黑焰寂灭', '#fecdd3', 'SILENCE', 0.96);
@@ -836,6 +1397,7 @@ export class GameEngine {
 
     for (const b of events.newShockBursts) {
       this.stats.constructiveCount++;
+      this.addSp(9);
       this.cameraShake = Math.max(this.cameraShake, 11);
       this.hitStopTimer = 0.032;
       this.screenFlash = Math.max(this.screenFlash, 0.28);
@@ -862,30 +1424,36 @@ export class GameEngine {
       this.callbacks.onVoiceBark?.('bark_gate_1');
     }
 
-    for (const e of events.stunnedEnemies) {
-      this.stats.enemiesStunned++;
-      this.sound.playEnemyStun(this.getStereoPan(e.pos.x));
-      this.spawnFloatingText(e.pos, '眩晕', '#fde047', 'STUN', 0.92);
+    for (const p of events.activatedPylons) {
+      this.sound.playGateOpen(this.getStereoPan(p.pos.x));
+      this.spawnParticles(p.pos, '#38bdf8', 22, 55, 180, 'spark');
+      this.spawnFloatingText(p.pos, '节点已激活', '#7dd3fc', 'PYLON ONLINE', 1.1);
+      if (this.isExitUnlocked() && this.level?.objectiveType === 'resonance_nodes') {
+        this.spawnFloatingText(this.level.exit, '撤离点解锁！', '#fde047', 'EXIT READY', 1.25);
+      }
     }
 
-    pruneInterferencePairs(this.interferenceState, this.waves);
+    for (const e of events.stunnedEnemies) {
+      this.stats.enemiesStunned++;
+      if (e.isBoss) {
+        const dmg = Math.max(1, Math.round(14 * this.talentMods.bossDmgMult));
+        this.spawnFloatingText(e.pos, `-${dmg}`, '#fef08a', 'RESONANCE', 1.15);
+        this.checkBossPhaseOrDeath(e);
+      } else {
+        this.sound.playEnemyStun(this.getStereoPan(e.pos.x));
+        this.spawnFloatingText(e.pos, '眩晕', '#fde047', 'STUN', 0.92);
+      }
+    }
   }
 
   private updateZonesAndEffects(dt: number): void {
     for (let i = this.nullZones.length - 1; i >= 0; i--) {
-      const nz = this.nullZones[i];
-      nz.ttl -= dt;
-      if (nz.ttl <= 0) {
-        this.nullZones.splice(i, 1);
-      }
+      this.nullZones[i].ttl -= dt;
+      if (this.nullZones[i].ttl <= 0) this.nullZones.splice(i, 1);
     }
-
     for (let i = this.shockBursts.length - 1; i >= 0; i--) {
-      const sb = this.shockBursts[i];
-      sb.ttl -= dt;
-      if (sb.ttl <= 0) {
-        this.shockBursts.splice(i, 1);
-      }
+      this.shockBursts[i].ttl -= dt;
+      if (this.shockBursts[i].ttl <= 0) this.shockBursts.splice(i, 1);
     }
   }
 
@@ -894,9 +1462,10 @@ export class GameEngine {
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
+      if (e.hp <= 0) continue;
       e.hitFlash = Math.max(0, e.hitFlash - dt * 3);
+      e.attackCooldown = Math.max(0, (e.attackCooldown ?? 0) - dt);
 
-      // Slow factor inside Null Zone
       const inNull = this.nullZones.some((z) => dist(e.pos, z.pos) <= z.radius);
       const speedMult = inNull ? this.modifiers.nullEnemySlow : 1;
 
@@ -904,13 +1473,15 @@ export class GameEngine {
         e.stunTimer -= dt;
         e.vel.x *= Math.pow(0.02, dt);
         e.vel.y *= Math.pow(0.02, dt);
-        e.pos = resolveCircleWallCollision(
-          { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
-          e.radius,
-          this.walls,
-          this.level.width,
-          this.level.height,
-        );
+        if (e.kind !== 'drone') {
+          e.pos = resolveCircleWallCollision(
+            { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
+            e.radius,
+            this.walls,
+            this.level.width,
+            this.level.height,
+          );
+        }
         if (e.stunTimer <= 0) {
           e.state = e.patrolPoints.length > 0 ? 'patrol' : 'idle';
         }
@@ -923,6 +1494,9 @@ export class GameEngine {
           e.state = e.patrolPoints.length > 0 ? 'patrol' : 'idle';
         }
       }
+
+      const dPlayer = dist(e.pos, this.playerPos);
+      const hasLos = lineOfSightClear(e.pos, this.playerPos, this.walls);
 
       // Resonator emits rhythmic positive waves
       if (e.kind === 'resonator') {
@@ -937,15 +1511,211 @@ export class GameEngine {
         }
       }
 
-      // Direct close-range proximity detection (unless player in Null Zone or Echo Cloak)
-      const dPlayer = dist(e.pos, this.playerPos);
+      // Sniper: laser lock + high-velocity bolt
+      if (e.kind === 'sniper') {
+        const range = 460 * this.talentMods.detectRangeMult;
+        if (!this.playerInNullZone && this.echoCloakTimer <= 0 && dPlayer < range && hasLos && (e.attackCooldown ?? 0) <= 0) {
+          e.aimTimer = (e.aimTimer ?? 0) + dt;
+          e.aimTarget = { x: this.playerPos.x, y: this.playerPos.y };
+          e.facing = Math.atan2(this.playerPos.y - e.pos.y, this.playerPos.x - e.pos.x);
+          e.illumination = 1;
+          if (e.aimTimer >= 1.35) {
+            const dir = normalize({ x: e.aimTarget.x - e.pos.x, y: e.aimTarget.y - e.pos.y });
+            this.enemyProjectiles.push({
+              id: this.nextProjId++,
+              pos: { x: e.pos.x + dir.x * 16, y: e.pos.y + dir.y * 16 },
+              vel: { x: dir.x * 520, y: dir.y * 520 },
+              radius: 6,
+              ttl: 1.5,
+              color: '#ef4444',
+              damage: 1,
+            });
+            e.aimTimer = 0;
+            e.aimTarget = null;
+            e.attackCooldown = 2.4;
+            this.sound.playPulse(-1, this.getStereoPan(e.pos.x), true);
+          }
+        } else {
+          e.aimTimer = Math.max(0, (e.aimTimer ?? 0) - dt * 1.5);
+          if (e.aimTimer <= 0) e.aimTarget = null;
+        }
+        continue;
+      }
+
+      // Drone: wall-ignoring patrol + rotating golden searchlight + telegraphed bomb circle
+      if (e.kind === 'drone') {
+        e.searchAngle = (e.searchAngle ?? 0) + (e.searchSweepSpeed ?? 1.25) * dt;
+        const range = (e.searchRange ?? 165) * this.talentMods.detectRangeMult;
+        if (e.patrolPoints.length > 0) {
+          const target = e.patrolPoints[e.patrolIdx];
+          const dir = normalize({ x: target.x - e.pos.x, y: target.y - e.pos.y });
+          e.vel.x = dir.x * e.baseSpeed * speedMult;
+          e.vel.y = dir.y * e.baseSpeed * speedMult;
+          e.pos.x += e.vel.x * dt;
+          e.pos.y += e.vel.y * dt;
+          e.facing = Math.atan2(dir.y, dir.x);
+          if (dist(e.pos, target) < 16) {
+            e.patrolIdx = (e.patrolIdx + 1) % e.patrolPoints.length;
+          }
+        }
+        if (dPlayer < range && !this.playerInNullZone && this.echoCloakTimer <= 0 && (e.attackCooldown ?? 0) <= 0) {
+          this.hazardZones.push({
+            id: this.nextHazardId++,
+            kind: 'circle',
+            pos: { x: this.playerPos.x, y: this.playerPos.y },
+            radius: 56,
+            timer: 1.05,
+            maxTimer: 1.05,
+            exploded: false,
+            lingerTimer: 0.25,
+            color: '#f59e0b',
+            damage: 1,
+          });
+          e.attackCooldown = 3.2;
+          this.spawnFloatingText(e.pos, '锁定轰炸！', '#fde047', 'ALERT', 0.85);
+          this.sound.playEnemyAlert('stalker', this.getStereoPan(e.pos.x));
+        }
+        continue;
+      }
+
+      // Boss AI: Patriot
+      if (e.kind === 'boss_patriot') {
+        e.illumination = 1;
+        const dirToP = normalize({ x: this.playerPos.x - e.pos.x, y: this.playerPos.y - e.pos.y });
+        e.facing = Math.atan2(dirToP.y, dirToP.x);
+        const speed = e.baseSpeed * (e.phase === 2 ? 1.32 : 1) * speedMult;
+        if (dPlayer > 110) {
+          e.vel.x = dirToP.x * speed;
+          e.vel.y = dirToP.y * speed;
+        } else {
+          e.vel.x *= Math.pow(0.05, dt);
+          e.vel.y *= Math.pow(0.05, dt);
+        }
+        e.pos = resolveCircleWallCollision(
+          { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
+          e.radius,
+          this.walls,
+          this.level.width,
+          this.level.height,
+        );
+        e.pulseTimer -= dt;
+        if (e.pulseTimer <= 0) {
+          e.pulseTimer = e.phase === 2 ? 2.8 : 4.2;
+          const spearRoll = Math.random() < 0.55;
+          if (spearRoll) {
+            // Telegraphed long halberd spear line
+            const endPos = {
+              x: e.pos.x + dirToP.x * 520,
+              y: e.pos.y + dirToP.y * 520,
+            };
+            this.hazardZones.push({
+              id: this.nextHazardId++,
+              kind: 'line',
+              pos: { x: e.pos.x, y: e.pos.y },
+              endPos,
+              radius: 26,
+              timer: e.phase === 2 ? 0.92 : 1.25,
+              maxTimer: e.phase === 2 ? 0.92 : 1.25,
+              exploded: false,
+              lingerTimer: 0.3,
+              color: e.phase === 2 ? '#ef4444' : '#f59e0b',
+              damage: 1,
+            });
+            this.spawnFloatingText(e.pos, '掷矛警戒！', '#fde047', 'HALBERD', 1.05);
+          } else {
+            // Seismic ring wave around Patriot
+            this.spawnWave(e.pos, 1, 'resonator', 340, 250);
+            this.hazardZones.push({
+              id: this.nextHazardId++,
+              kind: 'circle',
+              pos: { x: e.pos.x, y: e.pos.y },
+              radius: e.phase === 2 ? 125 : 95,
+              timer: 1.0,
+              maxTimer: 1.0,
+              exploded: false,
+              lingerTimer: 0.28,
+              color: '#f97316',
+              damage: 1,
+            });
+            this.spawnFloatingText(e.pos, '撼地重击', '#fb923c', 'QUAKE', 1.05);
+          }
+          this.sound.playPulse(1, this.getStereoPan(e.pos.x), true);
+        }
+        if (dPlayer < e.radius + this.playerRadius + 2) {
+          this.damagePlayer(1, e.pos);
+        }
+        continue;
+      }
+
+      // Boss AI: Deathless Black Snake
+      if (e.kind === 'boss_snake') {
+        e.illumination = 1;
+        const dirToP = normalize({ x: this.playerPos.x - e.pos.x, y: this.playerPos.y - e.pos.y });
+        e.facing = Math.atan2(dirToP.y, dirToP.x);
+        const targetDist = 230;
+        const moveSign = dPlayer > targetDist + 40 ? 1 : dPlayer < targetDist - 40 ? -0.6 : 0;
+        const orbitDir = { x: -dirToP.y, y: dirToP.x };
+        const spd = e.baseSpeed * (e.phase === 2 ? 1.25 : 1) * speedMult;
+        e.vel.x = (dirToP.x * moveSign + orbitDir.x * 0.65) * spd;
+        e.vel.y = (dirToP.y * moveSign + orbitDir.y * 0.65) * spd;
+        e.pos = resolveCircleWallCollision(
+          { x: e.pos.x + e.vel.x * dt, y: e.pos.y + e.vel.y * dt },
+          e.radius,
+          this.walls,
+          this.level.width,
+          this.level.height,
+        );
+        e.pulseTimer -= dt;
+        if (e.pulseTimer <= 0) {
+          e.pulseTimer = e.phase === 2 ? 2.25 : 3.2;
+          const phase: Phase = Math.random() < 0.5 ? 1 : -1;
+          this.spawnWave(e.pos, phase, 'resonator', 360, 260);
+          const pillarCount = e.phase === 2 ? 3 : 2;
+          for (let k = 0; k < pillarCount; k++) {
+            const jx = (Math.random() - 0.5) * 140;
+            const jy = (Math.random() - 0.5) * 140;
+            this.hazardZones.push({
+              id: this.nextHazardId++,
+              kind: 'circle',
+              pos: {
+                x: clamp(this.playerPos.x + jx, 60, this.level.width - 60),
+                y: clamp(this.playerPos.y + jy, 60, this.level.height - 60),
+              },
+              radius: e.phase === 2 ? 72 : 60,
+              timer: 1.15,
+              maxTimer: 1.15,
+              exploded: false,
+              lingerTimer: 0.35,
+              color: phase === -1 ? '#e11d48' : '#f59e0b',
+              damage: 1,
+            });
+          }
+          this.spawnFloatingText(
+            e.pos,
+            phase === -1 ? '黑蛇炽焰(−)' : '焚世炎波(+)',
+            phase === -1 ? '#fda4af' : '#fde047',
+            'INTERFERE!',
+            1.02,
+          );
+          this.sound.playPulse(phase, this.getStereoPan(e.pos.x), true);
+        }
+        if (dPlayer < e.radius + this.playerRadius + 2) {
+          this.damagePlayer(1, e.pos);
+        }
+        continue;
+      }
+
+      // Standard proximity detection for stalker / hound / lurker
+      const detectR =
+        (e.kind === 'lurker' && !e.awake ? 68 : e.kind === 'hound' ? 145 : 112) *
+        this.talentMods.detectRangeMult;
       if (
         e.deafTimer <= 0 &&
         !this.playerInNullZone &&
         this.echoCloakTimer <= 0 &&
         e.kind !== 'resonator' &&
-        dPlayer < (e.kind === 'lurker' && !e.awake ? 68 : 110) &&
-        lineOfSightClear(e.pos, this.playerPos, this.walls)
+        dPlayer < detectR &&
+        hasLos
       ) {
         if (!e.awake) {
           e.awake = true;
@@ -953,7 +1723,7 @@ export class GameEngine {
         }
         e.state = 'chase';
         e.targetPos = { x: this.playerPos.x, y: this.playerPos.y };
-        e.alertTimer = 2.6;
+        e.alertTimer = e.kind === 'hound' ? 3.4 : 2.6;
       }
 
       let moveTarget: Vec2 | null = null;
@@ -961,7 +1731,7 @@ export class GameEngine {
 
       if ((e.state === 'alert' || e.state === 'chase') && e.targetPos && e.deafTimer <= 0) {
         moveTarget = e.targetPos;
-        moveSpeed = e.kind === 'stalker' ? e.baseSpeed : e.baseSpeed * 0.92;
+        moveSpeed = e.kind === 'stalker' || e.kind === 'hound' ? e.baseSpeed : e.baseSpeed * 0.92;
         e.alertTimer -= dt;
         if (dist(e.pos, e.targetPos) < 18 || e.alertTimer <= 0) {
           e.targetPos = null;
@@ -1001,45 +1771,71 @@ export class GameEngine {
         this.level.height,
       );
 
-      // Player collision check (brief invulnerability during peak Ember Dash frames)
-      if (this.dashTimer <= 0.02 && dist(e.pos, this.playerPos) < e.radius + this.playerRadius - 3) {
-        if (this.shieldReady) {
-          this.shieldReady = false;
-          this.cameraShake = 16;
-          this.hitStopTimer = 0.048;
-          this.screenFlash = 0.42;
-          this.screenFlashColor = '#fde047';
-          const burst: ShockBurst = {
-            id: this.interferenceState.nextShockId++,
-            pos: { x: this.playerPos.x, y: this.playerPos.y },
-            radius: 170,
-            ttl: 0.72,
-            maxTtl: 0.72,
-            power: 1.5,
-          };
-          this.shockBursts.push(burst);
-          this.spawnWave(this.playerPos, 1, 'shield', 220, 360);
-          this.sound.playConstructiveShock(0);
-          this.spawnParticles(this.playerPos, '#fde047', 30, 80, 270, 'spark');
-          this.spawnFloatingText(this.playerPos, '谐振护盾', '#fef08a', 'SHIELD', 1.18);
-          this.callbacks.onVoiceBark?.('bark_shield_1');
-          const dummyEvents = {
-            newNullZones: [],
-            newShockBursts: [],
-            reflectedWaves: [],
-            brokenCrystals: [],
-            activatedSwitches: [],
-            stunnedEnemies: [],
-            deafenedEnemies: [],
-          };
-          applyShockBurst(burst, this.walls, this.switches, this.enemies, this.modifiers, dummyEvents);
-          this.emitHud();
-        } else {
-          this.sound.setNullZoneEffect(false);
-          this.sound.playDefeat();
-          this.callbacks.onVoiceBark?.('bark_defeat_1');
-          this.callbacks.onGameOver({ ...this.stats }, this.level);
-          return;
+      if (dist(e.pos, this.playerPos) < e.radius + this.playerRadius - 3) {
+        this.damagePlayer(1, e.pos);
+        if (this.screen !== 'playing') return;
+      }
+    }
+  }
+
+  private updateProjectilesAndHazards(dt: number): void {
+    if (!this.level) return;
+
+    for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
+      const p = this.enemyProjectiles[i];
+      p.ttl -= dt;
+      p.pos.x += p.vel.x * dt;
+      p.pos.y += p.vel.y * dt;
+
+      let remove = p.ttl <= 0;
+      if (!remove) {
+        for (const w of this.walls) {
+          if (isWallActive(w) && segmentDistanceToPoint(p.pos, w) <= p.radius + 2) {
+            remove = true;
+            this.spawnParticles(p.pos, p.color, 6, 40, 120, 'spark');
+            break;
+          }
+        }
+      }
+      if (!remove && dist(p.pos, this.playerPos) <= p.radius + this.playerRadius) {
+        this.damagePlayer(p.damage, p.pos);
+        remove = true;
+      }
+      if (remove) this.enemyProjectiles.splice(i, 1);
+    }
+
+    for (let i = this.hazardZones.length - 1; i >= 0; i--) {
+      const hz = this.hazardZones[i];
+      if (!hz.exploded) {
+        hz.timer -= dt;
+        if (hz.timer <= 0) {
+          hz.exploded = true;
+          this.cameraShake = Math.max(this.cameraShake, 10);
+          this.sound.playConstructiveShock(this.getStereoPan(hz.pos.x));
+          if (hz.kind === 'circle') {
+            this.spawnParticles(hz.pos, hz.color, 20, 60, 210, 'spark');
+            if (dist(this.playerPos, hz.pos) <= hz.radius + this.playerRadius * 0.5) {
+              this.damagePlayer(hz.damage, hz.pos);
+            }
+          } else if (hz.endPos) {
+            const d = segmentDistanceToPoint(this.playerPos, {
+              id: 'hz',
+              kind: 'solid',
+              illumination: 0,
+              x1: hz.pos.x,
+              y1: hz.pos.y,
+              x2: hz.endPos.x,
+              y2: hz.endPos.y,
+            });
+            if (d <= hz.radius + this.playerRadius * 0.45) {
+              this.damagePlayer(hz.damage, hz.pos);
+            }
+          }
+        }
+      } else {
+        hz.lingerTimer -= dt;
+        if (hz.lingerTimer <= 0) {
+          this.hazardZones.splice(i, 1);
         }
       }
     }
@@ -1057,7 +1853,7 @@ export class GameEngine {
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      const floor = e.kind === 'resonator' ? 0.25 : 0.04;
+      const floor = e.isBoss ? 0.9 : e.kind === 'resonator' ? 0.28 : e.kind === 'drone' ? 0.45 : 0.08;
       e.illumination = Math.max(floor, e.illumination - dt * decayRate * 0.9);
     }
 
@@ -1065,6 +1861,12 @@ export class GameEngine {
       const sw = this.switches[i];
       sw.pulsePhase += dt * 3;
       sw.illumination = Math.max(sw.activated ? 0.72 : 0.36, sw.illumination - dt * decayRate * 0.5);
+    }
+
+    for (let i = 0; i < this.pylons.length; i++) {
+      const p = this.pylons[i];
+      p.pulsePhase += dt * 3.4;
+      p.illumination = Math.max(p.activated ? 0.9 : 0.48, p.illumination - dt * decayRate * 0.4);
     }
 
     for (let i = 0; i < this.dampeners.length; i++) {
@@ -1098,9 +1900,7 @@ export class GameEngine {
       ft.life -= dt;
       ft.pos.y += ft.velY * dt;
       ft.velY *= Math.pow(0.28, dt);
-      if (ft.life <= 0) {
-        this.floatingTexts.splice(i, 1);
-      }
+      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
     }
   }
 
@@ -1115,9 +1915,7 @@ export class GameEngine {
     }
     for (let i = this.playerTrail.length - 1; i >= 0; i--) {
       this.playerTrail[i].life -= dt;
-      if (this.playerTrail[i].life <= 0) {
-        this.playerTrail.splice(i, 1);
-      }
+      if (this.playerTrail[i].life <= 0) this.playerTrail.splice(i, 1);
     }
   }
 
@@ -1134,44 +1932,43 @@ export class GameEngine {
   }
 
   public emitHud(): void {
-    if (!this.level) {
-      this.callbacks.onHudUpdate({
-        screen: this.screen,
-        mode: this.mode,
-        levelCode: 'JT8-1',
-        levelName: '',
-        levelSubtitle: '',
-        levelIndex: 1,
-        beaconPhase: this.beaconPhase,
-        beaconsReady: this.getAvailableBeacons(),
-        maxBeacons: this.modifiers.maxBeacons,
-        beaconCooldownPct: 0,
-        dashCooldownPct: 0,
-        shieldReady: this.shieldReady,
-        inNullZone: false,
-        inDampener: false,
-        echoCloakActive: false,
-        activeRelics: this.activeRelics,
-        stats: { ...this.stats },
-        pulseCooldownPct: 0,
-      });
-      return;
-    }
+    const bossEntity = this.enemies.find((e) => e.isBoss && e.hp > 0);
+    const boss: BossHudInfo | null = bossEntity
+      ? {
+          name: bossEntity.title ?? (bossEntity.kind === 'boss_patriot' ? '爱国者' : '不死的黑蛇'),
+          hp: Math.ceil(bossEntity.hp),
+          maxHp: bossEntity.maxHp,
+          phase: bossEntity.phase,
+        }
+      : null;
 
     const maxCd = 0.55 * this.modifiers.beaconCooldownMult;
-    this.callbacks.onHudUpdate({
+    const base: HudSnapshot = {
       screen: this.screen,
       mode: this.mode,
-      levelCode: this.level.code,
-      levelName: this.level.name,
-      levelSubtitle: this.level.subtitle,
-      levelIndex: this.level.index,
-      hint: this.level.hint,
+      levelCode: this.level?.code ?? 'JT8-1',
+      levelName: this.level?.name ?? '',
+      levelSubtitle: this.level?.subtitle ?? '',
+      levelIndex: this.level?.index ?? 1,
+      hint: this.level?.hint,
+      objectiveType: this.level?.objectiveType ?? 'escape',
+      pylonsDone: this.pylons.filter((p) => p.activated).length,
+      pylonsTotal: this.pylons.length,
+      surviveRemaining: this.surviveRemaining,
+      exitUnlocked: this.isExitUnlocked(),
+      hp: this.hp,
+      maxHp: this.maxHp,
+      sp: Math.floor(this.sp),
+      maxSp: this.maxSp,
+      skill1CdPct: clamp(this.skill1Cd / this.getSkill1MaxCd(), 0, 1),
+      skill2CdPct: clamp(this.skill2Cd / this.getSkill2MaxCd(), 0, 1),
+      skill3Ready: this.sp >= this.maxSp,
+      boss,
       beaconPhase: this.beaconPhase,
       beaconsReady: this.getAvailableBeacons(),
       maxBeacons: this.modifiers.maxBeacons,
       beaconCooldownPct: clamp(this.beaconCooldown / maxCd, 0, 1),
-      dashCooldownPct: clamp(this.dashCooldown / 1.45, 0, 1),
+      dashCooldownPct: clamp(this.dashCooldown / this.getDashMaxCd(), 0, 1),
       shieldReady: this.shieldReady,
       inNullZone: this.playerInNullZone,
       inDampener: this.playerInDampener,
@@ -1179,6 +1976,7 @@ export class GameEngine {
       activeRelics: this.activeRelics,
       stats: { ...this.stats },
       pulseCooldownPct: clamp(this.pulseCooldown / 0.28, 0, 1),
-    });
+    };
+    this.callbacks.onHudUpdate(base);
   }
 }

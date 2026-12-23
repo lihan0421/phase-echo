@@ -7,7 +7,7 @@ import {
   drawEnemySprite,
   drawTalulahSprite,
 } from './Sprites';
-import type { Vec2, WallSegment } from './types';
+import type { BiomeId, Vec2, WallSegment } from './types';
 
 export class Renderer {
   private canvas: HTMLCanvasElement;
@@ -73,6 +73,7 @@ export class Renderer {
       this.cachedFloorId = level.id;
       this.floorCanvas = buildLevelFloorCache(level);
       this.spine.resetLevelActors();
+      this.spine.preloadEnemies(level.enemies.map((e) => e.kind));
     }
   }
 
@@ -82,7 +83,8 @@ export class Renderer {
       this.engine.screen === 'level_select' ||
       this.engine.screen === 'story_archive' ||
       this.engine.screen === 'story' ||
-      this.engine.screen === 'guide';
+      this.engine.screen === 'guide' ||
+      this.engine.screen === 'talents';
 
     if (isMenu) {
       this.scale = Math.min(this.viewW, this.viewH) < 600 ? 0.72 : 1;
@@ -142,7 +144,8 @@ export class Renderer {
       this.engine.screen === 'level_select' ||
       this.engine.screen === 'story_archive' ||
       this.engine.screen === 'story' ||
-      this.engine.screen === 'guide';
+      this.engine.screen === 'guide' ||
+      this.engine.screen === 'talents';
 
     this.computeTransform();
 
@@ -163,7 +166,16 @@ export class Renderer {
     this.ensureFloorCache();
 
     // Rich biome background surround
-    ctx.fillStyle = level.biome === 'tundra' ? '#0b1220' : level.biome === 'chernobog' ? '#100c11' : '#0b0812';
+    ctx.fillStyle =
+      level.biome === 'tundra'
+        ? '#0b1220'
+        : level.biome === 'chernobog'
+          ? '#100c11'
+          : level.biome === 'sarkaz'
+            ? '#160b0d'
+            : level.biome === 'glacier'
+              ? '#071824'
+              : '#0b0812';
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
     ctx.save();
@@ -175,9 +187,10 @@ export class Renderer {
       ctx.drawImage(this.floorCanvas, 0, 0);
     }
 
-    // 2. Floor decals: dampeners, null zones, objective portal, switch conduits
+    // 2. Floor decals: dampeners, null zones, hazards, objective portal, switch conduits
     this.drawDampeners(ctx);
     this.drawNullZones(ctx);
+    this.drawHazardZones(ctx);
     this.drawExitPortal(ctx);
     this.drawSwitchConduits(ctx);
 
@@ -185,17 +198,21 @@ export class Renderer {
     this.drawWaves(ctx);
     this.drawShockBursts(ctx);
 
-    // 4. 2.5D Extruded Walls, Originium Crystal Clusters, Prisms & Blast Gates
+    // 4. 2.5D Extruded Walls, Originium Crystal Clusters, Prisms, Pylons & Blast Gates
     this.drawWalls25D(ctx);
     this.drawSwitches(ctx);
+    this.drawPylons(ctx);
     this.drawBeacons(ctx);
     this.drawBeaconAim(ctx);
 
-    // 5. Depth-sorted animated SD chibi characters (Talulah + Enemies)
+    // 5. Depth-sorted animated SD chibi characters (Talulah + Enemies + Bosses)
     this.drawPlayerTrail(ctx);
     this.drawCharactersDepthSorted(ctx);
 
-    // 6. Particles & floating combat callouts
+    // 6. Sword slashes, Sniper laser, Projectiles, Particles & floating combat callouts
+    this.drawSniperLasers(ctx);
+    this.drawSwordSlashes(ctx);
+    this.drawEnemyProjectiles(ctx);
     this.drawParticles(ctx);
     this.drawFloatingTexts(ctx);
 
@@ -227,18 +244,26 @@ export class Renderer {
     this.drawParticles(ctx);
   }
 
-  private drawWeather(ctx: CanvasRenderingContext2D, biome: 'tundra' | 'chernobog' | 'citadel', alphaMult: number): void {
+  private drawWeather(ctx: CanvasRenderingContext2D, biome: BiomeId, alphaMult: number): void {
     const t = this.engine.ambientTime;
     ctx.save();
     for (let i = 0; i < this.weatherMotes.length; i++) {
       const m = this.weatherMotes[i];
-      if (biome === 'tundra') {
+      if (biome === 'tundra' || biome === 'glacier') {
         const x = ((m.x + t * m.spdX) % 1 + 1) % 1;
         const y = ((m.y + t * m.spdY) % 1 + 1) % 1;
-        ctx.globalAlpha = 0.42 * alphaMult;
-        ctx.fillStyle = '#e0f2fe';
+        ctx.globalAlpha = (biome === 'glacier' ? 0.56 : 0.42) * alphaMult;
+        ctx.fillStyle = biome === 'glacier' && i % 3 === 0 ? '#67e8f9' : '#e0f2fe';
         ctx.beginPath();
-        ctx.arc(x * this.viewW, y * this.viewH, m.r * 0.9, 0, Math.PI * 2);
+        ctx.arc(x * this.viewW, y * this.viewH, m.r * (biome === 'glacier' ? 1.05 : 0.9), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (biome === 'sarkaz') {
+        const x = ((m.x + Math.sin(t * 0.6 + m.phase) * 0.025 + t * 0.008) % 1 + 1) % 1;
+        const y = ((m.y - t * (m.spdY * 0.95)) % 1 + 1) % 1;
+        ctx.globalAlpha = 0.55 * alphaMult;
+        ctx.fillStyle = i % 3 === 0 ? '#c084fc' : i % 2 === 0 ? '#f97316' : '#fde047';
+        ctx.beginPath();
+        ctx.arc(x * this.viewW, y * this.viewH, m.r * 1.05, 0, Math.PI * 2);
         ctx.fill();
       } else if (biome === 'chernobog') {
         const x = ((m.x + Math.sin(t * 0.5 + m.phase) * 0.02 + t * 0.012) % 1 + 1) % 1;
@@ -267,9 +292,10 @@ export class Renderer {
 
     for (let i = 0; i < this.engine.enemies.length; i++) {
       const e = this.engine.enemies[i];
+      if (e.hp <= 0) continue;
       const dPlayer = dist(e.pos, this.engine.playerPos);
       const nearLight = dPlayer < 195 ? clamp(1 - dPlayer / 195, 0, 0.85) : 0;
-      const vis = clamp(Math.max(0.32, e.illumination + e.hitFlash, nearLight), 0.25, 1);
+      const vis = e.isBoss ? 1 : clamp(Math.max(0.32, e.illumination + e.hitFlash, nearLight), 0.25, 1);
       drawList.push({
         y: e.pos.y,
         draw: () => {
@@ -279,9 +305,33 @@ export class Renderer {
           ctx.globalAlpha = vis;
           ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
           ctx.beginPath();
-          ctx.ellipse(0, 4, e.radius + 4, 8, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 4, e.radius + (e.isBoss ? 14 : 4), e.isBoss ? 14 : 8, 0, 0, Math.PI * 2);
           ctx.fill();
-          if (e.kind === 'resonator') {
+          if (e.isBoss) {
+            const aura = ctx.createRadialGradient(0, -16, 8, 0, -16, e.radius * 2.4);
+            aura.addColorStop(
+              0,
+              e.phase === 2 ? 'rgba(225, 29, 72, 0.34)' : 'rgba(245, 158, 11, 0.26)',
+            );
+            aura.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = aura;
+            ctx.beginPath();
+            ctx.arc(0, -16, e.radius * 2.4, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (e.kind === 'drone') {
+            // Sweeping golden radar cone
+            const ang = e.searchAngle ?? 0;
+            const r = e.searchRange ?? 165;
+            ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.arc(0, 0, r, ang - 0.38, ang + 0.38);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          } else if (e.kind === 'resonator') {
             const chargePct = clamp(1 - e.pulseTimer / e.pulseInterval, 0, 1);
             ctx.save();
             ctx.rotate(t * 0.9);
@@ -314,7 +364,7 @@ export class Renderer {
             ctx.save();
             ctx.font = '800 16px ui-monospace, SFMono-Regular, monospace';
             ctx.textAlign = 'center';
-            const badgeY = e.pos.y - 84;
+            const badgeY = e.isBoss ? e.pos.y - 122 : e.pos.y - 84;
             if (e.stunTimer > 0) {
               ctx.fillStyle = '#fde047';
               ctx.fillText('⚡', e.pos.x, badgeY);
@@ -696,43 +746,182 @@ export class Renderer {
     const t = this.engine.ambientTime;
     const { x, y } = level.exit;
     const r = level.exitRadius;
+    const unlocked = this.engine.isExitUnlocked();
 
     ctx.save();
-    // Iconic Arknights cyan-blue OBJECTIVE extraction pad
+    const primary = unlocked ? '#38bdf8' : '#64748b';
     const grad = ctx.createRadialGradient(x, y, 2, x, y, r * 1.9);
-    grad.addColorStop(0, 'rgba(56, 189, 248, 0.45)');
-    grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.16)');
+    grad.addColorStop(0, unlocked ? 'rgba(56, 189, 248, 0.45)' : 'rgba(100, 116, 139, 0.24)');
+    grad.addColorStop(0.55, unlocked ? 'rgba(56, 189, 248, 0.16)' : 'rgba(71, 85, 105, 0.1)');
     grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(x, y, r * 1.9, 0, Math.PI * 2);
     ctx.fill();
 
-    // Blue tactical border square
-    ctx.fillStyle = 'rgba(14, 165, 233, 0.18)';
-    ctx.strokeStyle = '#38bdf8';
+    ctx.fillStyle = unlocked ? 'rgba(14, 165, 233, 0.18)' : 'rgba(30, 41, 59, 0.35)';
+    ctx.strokeStyle = primary;
     ctx.lineWidth = 2.4;
     ctx.strokeRect(x - r, y - r, r * 2, r * 2);
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
 
-    // Rising light chevron arrows
-    const shift = (t * 28) % 16;
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.85)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 2; i++) {
-      const cy = y + 8 - shift + i * 10;
-      ctx.beginPath();
-      ctx.moveTo(x - 10, cy + 5);
-      ctx.lineTo(x, cy - 3);
-      ctx.lineTo(x + 10, cy + 5);
-      ctx.stroke();
+    if (unlocked) {
+      const shift = (t * 28) % 16;
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.85)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 2; i++) {
+        const cy = y + 8 - shift + i * 10;
+        ctx.beginPath();
+        ctx.moveTo(x - 10, cy + 5);
+        ctx.lineTo(x, cy - 3);
+        ctx.lineTo(x + 10, cy + 5);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '800 14px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('LOCK', x, y);
     }
 
-    ctx.fillStyle = '#bae6fd';
+    ctx.fillStyle = unlocked ? '#bae6fd' : '#94a3b8';
     ctx.font = '800 9px ui-monospace, SFMono-Regular, monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('EXIT', x, y + r + 12);
+    ctx.fillText(unlocked ? 'EXIT' : 'LOCKED', x, y + r + 12);
     ctx.restore();
+  }
+
+  private drawPylons(ctx: CanvasRenderingContext2D): void {
+    for (const p of this.engine.pylons) {
+      const pulse = 0.88 + 0.12 * Math.sin(p.pulsePhase);
+      ctx.save();
+      ctx.translate(p.pos.x, p.pos.y);
+      ctx.fillStyle = 'rgba(0,0,0,0.48)';
+      ctx.beginPath();
+      ctx.ellipse(0, 6, p.radius, p.radius * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const col = p.activated ? '#38bdf8' : '#f59e0b';
+      ctx.shadowColor = col;
+      ctx.shadowBlur = p.activated ? 18 : 10;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, -4, p.radius * 0.85 * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = p.activated ? '#bae6fd' : '#fde047';
+      ctx.beginPath();
+      ctx.moveTo(0, -24);
+      ctx.lineTo(10, -4);
+      ctx.lineTo(0, 6);
+      ctx.lineTo(-10, -4);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+      ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = p.activated ? '#7dd3fc' : '#fde047';
+      ctx.fillText(p.activated ? 'ONLINE' : 'NODE', 0, p.radius + 8);
+      ctx.restore();
+    }
+  }
+
+  private drawHazardZones(ctx: CanvasRenderingContext2D): void {
+    for (const hz of this.engine.hazardZones) {
+      const prog = hz.exploded ? 1 : clamp(1 - hz.timer / hz.maxTimer, 0, 1);
+      ctx.save();
+      if (hz.kind === 'circle') {
+        ctx.fillStyle = hz.exploded ? `${hz.color}88` : `${hz.color}22`;
+        ctx.strokeStyle = hz.color;
+        ctx.lineWidth = hz.exploded ? 4 : 2;
+        ctx.beginPath();
+        ctx.arc(hz.pos.x, hz.pos.y, hz.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (!hz.exploded) {
+          ctx.fillStyle = `${hz.color}44`;
+          ctx.beginPath();
+          ctx.arc(hz.pos.x, hz.pos.y, hz.radius * prog, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (hz.endPos) {
+        ctx.strokeStyle = hz.exploded ? '#fffbeb' : hz.color;
+        ctx.globalAlpha = hz.exploded ? 0.92 : 0.35 + prog * 0.55;
+        ctx.lineWidth = hz.exploded ? hz.radius * 1.4 : hz.radius * 1.1;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(hz.pos.x, hz.pos.y);
+        ctx.lineTo(hz.endPos.x, hz.endPos.y);
+        ctx.stroke();
+        if (!hz.exploded) {
+          ctx.setLineDash([12, 8]);
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#fef08a';
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawSniperLasers(ctx: CanvasRenderingContext2D): void {
+    for (const e of this.engine.enemies) {
+      if (e.kind !== 'sniper' || !e.aimTarget || (e.aimTimer ?? 0) <= 0.05) continue;
+      const pct = clamp((e.aimTimer ?? 0) / 1.35, 0, 1);
+      ctx.save();
+      ctx.strokeStyle = `rgba(239, 68, 68, ${0.4 + pct * 0.6})`;
+      ctx.lineWidth = 1.4 + pct * 2;
+      ctx.setLineDash(pct > 0.7 ? [] : [8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(e.pos.x, e.pos.y - 16);
+      ctx.lineTo(e.aimTarget.x, e.aimTarget.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawSwordSlashes(ctx: CanvasRenderingContext2D): void {
+    for (const s of this.engine.swordSlashes) {
+      const ang = Math.atan2(s.dir.y, s.dir.x);
+      const alpha = clamp(s.ttl / s.maxTtl, 0, 1);
+      ctx.save();
+      ctx.translate(s.pos.x, s.pos.y - 14);
+      ctx.rotate(ang);
+      ctx.globalAlpha = alpha;
+      ctx.shadowColor = '#f59e0b';
+      ctx.shadowBlur = 18;
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(-8, 0, s.radius, -1.05, 1.05);
+      ctx.stroke();
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(-14, 0, s.radius - 4, -0.95, 0.95);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawEnemyProjectiles(ctx: CanvasRenderingContext2D): void {
+    for (const p of this.engine.enemyProjectiles) {
+      ctx.save();
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.pos.x, p.pos.y, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(p.pos.x, p.pos.y, p.radius * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   private drawWaves(ctx: CanvasRenderingContext2D): void {
