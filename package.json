@@ -1,0 +1,19 @@
+{
+  "name": "phase-echo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "PhaseEcho（干涉声呐）— 基于声波干涉的暗黑极简潜行解谜 & Roguelike PWA 小游戏",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  }
+}

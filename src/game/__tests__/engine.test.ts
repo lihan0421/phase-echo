@@ -1,0 +1,332 @@
+import { describe, expect, it } from 'vitest';
+import {
+  circleCircleIntersections,
+  isWallActive,
+  reflectPointAcrossSegment,
+  segmentDistanceToPoint,
+  segmentIntersectsSegment,
+} from '../geometry';
+import { createInterferenceState, processWaveInterference } from '../interference';
+import { CAMPAIGN_LEVELS } from '../levels';
+import { computeRelicModifiers } from '../relics';
+import { generateEndlessFloor } from '../roguelike';
+import type { Enemy, HarmonicSwitch, LevelDef, NullZone, ShockBurst, WallSegment, Wave } from '../types';
+
+function makeWave(overrides: Partial<Wave>): Wave {
+  return {
+    id: 1,
+    origin: { x: 0, y: 0 },
+    radius: 50,
+    maxRadius: 300,
+    speed: 300,
+    phase: 1,
+    source: 'player',
+    reflectionDepth: 0,
+    energy: 1,
+    reflectedWalls: new Set(),
+    ...overrides,
+  };
+}
+
+function makeEnemy(overrides: Partial<Enemy>): Enemy {
+  return {
+    id: 'e1',
+    kind: 'stalker',
+    pos: { x: 100, y: 100 },
+    vel: { x: 0, y: 0 },
+    facing: 0,
+    radius: 13,
+    state: 'patrol',
+    targetPos: null,
+    illumination: 0,
+    stunTimer: 0,
+    deafTimer: 0,
+    alertTimer: 0,
+    pulseTimer: 2,
+    pulseInterval: 2.5,
+    patrolPoints: [],
+    patrolIdx: 0,
+    awake: true,
+    baseSpeed: 140,
+    hitFlash: 0,
+    ...overrides,
+  };
+}
+
+function isReachableIgnoringBreakables(
+  level: LevelDef,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  skipGateId?: string,
+  blockAllGates = false,
+): boolean {
+  const step = 28;
+  const cols = Math.ceil(level.width / step);
+  const rows = Math.ceil(level.height / step);
+  const solidWalls = level.walls.filter((w) => {
+    if (w.kind === 'solid') return true;
+    if (w.kind === 'gate') {
+      if (blockAllGates) return true;
+      if (skipGateId && w.gateId === skipGateId) return true;
+    }
+    return false;
+  });
+
+  const cellOf = (p: { x: number; y: number }) => ({
+    c: Math.max(0, Math.min(cols - 1, Math.floor(p.x / step))),
+    r: Math.max(0, Math.min(rows - 1, Math.floor(p.y / step))),
+  });
+  const centerOf = (c: number, r: number) => ({ x: c * step + step * 0.5, y: r * step + step * 0.5 });
+
+  const start = cellOf(from);
+  const goal = cellOf(to);
+  const visited = new Set<string>([`${start.c},${start.r}`]);
+  const queue = [start];
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.c === goal.c && cur.r === goal.r) return true;
+    const cPos = centerOf(cur.c, cur.r);
+    for (const [dc, dr] of dirs) {
+      const nc = cur.c + dc;
+      const nr = cur.r + dr;
+      if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+      const k = `${nc},${nr}`;
+      if (visited.has(k)) continue;
+      const nPos = centerOf(nc, nr);
+      let blocked = false;
+      for (const w of solidWalls) {
+        if (segmentIntersectsSegment(cPos, nPos, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 })) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        visited.add(k);
+        queue.push({ c: nc, r: nr });
+      }
+    }
+  }
+  return false;
+}
+
+describe('geometry utilities', () => {
+  it('computes two circle intersections cleanly', () => {
+    const pts = circleCircleIntersections({ x: 0, y: 0 }, 50, { x: 60, y: 0 }, 50, 4);
+    expect(pts.length).toBe(2);
+    expect(pts[0].x).toBeCloseTo(30, 1);
+    expect(Math.abs(pts[0].y)).toBeCloseTo(40, 1);
+    expect(pts[1].y).toBeCloseTo(-pts[0].y, 1);
+  });
+
+  it('returns empty for non-overlapping and concentric circles', () => {
+    expect(circleCircleIntersections({ x: 0, y: 0 }, 20, { x: 100, y: 0 }, 20, 4)).toEqual([]);
+    expect(circleCircleIntersections({ x: 10, y: 10 }, 40, { x: 11, y: 10 }, 40, 4)).toEqual([]);
+  });
+
+  it('handles near-tangential overlap within band tolerance', () => {
+    const pts = circleCircleIntersections({ x: 0, y: 0 }, 50, { x: 106, y: 0 }, 50, 10);
+    expect(pts.length).toBe(1);
+    expect(pts[0].x).toBeCloseTo(53, 1);
+  });
+
+  it('reflects a point across a reflector wall segment', () => {
+    const seg: WallSegment = {
+      id: 'r1',
+      x1: 0,
+      y1: 100,
+      x2: 200,
+      y2: 100,
+      kind: 'reflector',
+      illumination: 0,
+    };
+    const refl = reflectPointAcrossSegment({ x: 75, y: 160 }, seg);
+    expect(refl.x).toBeCloseTo(75, 4);
+    expect(refl.y).toBeCloseTo(40, 4);
+  });
+});
+
+describe('wave interference engine', () => {
+  it('opposite-phase intersection spawns NullZone and deafens enemy', () => {
+    const w1 = makeWave({ id: 10, origin: { x: 0, y: 0 }, radius: 50, phase: 1 });
+    const w2 = makeWave({ id: 11, origin: { x: 60, y: 0 }, radius: 50, phase: -1 });
+    const enemy = makeEnemy({ pos: { x: 30, y: 40 } });
+    const nullZones: NullZone[] = [];
+    const shockBursts: ShockBurst[] = [];
+    const state = createInterferenceState();
+
+    const ev = processWaveInterference(
+      [w1, w2],
+      [],
+      [],
+      [],
+      [enemy],
+      nullZones,
+      shockBursts,
+      computeRelicModifiers([]),
+      state,
+    );
+
+    expect(ev.newNullZones.length).toBeGreaterThanOrEqual(1);
+    expect(ev.newShockBursts.length).toBe(0);
+    expect(enemy.deafTimer).toBeGreaterThan(0);
+    expect(enemy.state).toBe('deafened');
+  });
+
+  it('same-phase intersection shatters crystal, opens gate, and stuns enemy', () => {
+    const w1 = makeWave({ id: 20, origin: { x: 0, y: 0 }, radius: 50, phase: 1 });
+    const w2 = makeWave({ id: 21, origin: { x: 60, y: 0 }, radius: 50, phase: 1 });
+    const crystal: WallSegment = {
+      id: 'c1',
+      x1: 30,
+      y1: 20,
+      x2: 30,
+      y2: 60,
+      kind: 'crystal',
+      illumination: 0,
+      broken: false,
+    };
+    const gate: WallSegment = {
+      id: 'g1',
+      x1: 300,
+      y1: 0,
+      x2: 300,
+      y2: 100,
+      kind: 'gate',
+      gateId: 'gate-a',
+      open: false,
+      illumination: 0,
+    };
+    const sw: HarmonicSwitch = {
+      id: 'sw1',
+      pos: { x: 30, y: 45 },
+      radius: 20,
+      gateId: 'gate-a',
+      activated: false,
+      illumination: 0,
+      pulsePhase: 0,
+    };
+    const enemy = makeEnemy({ pos: { x: 30, y: 38 } });
+    const state = createInterferenceState();
+
+    const ev = processWaveInterference(
+      [w1, w2],
+      [crystal, gate],
+      [sw],
+      [],
+      [enemy],
+      [],
+      [],
+      computeRelicModifiers([]),
+      state,
+    );
+
+    expect(ev.newShockBursts.length).toBeGreaterThanOrEqual(1);
+    expect(crystal.broken).toBe(true);
+    expect(sw.activated).toBe(true);
+    expect(gate.open).toBe(true);
+    expect(enemy.stunTimer).toBeGreaterThan(2);
+    expect(enemy.state).toBe('stunned');
+  });
+
+  it('reflector wall spawns reflected child wave and respects phase_mirror relic', () => {
+    const seg: WallSegment = {
+      id: 'ref1',
+      x1: 100,
+      y1: 100,
+      x2: 300,
+      y2: 100,
+      kind: 'reflector',
+      illumination: 0,
+    };
+    const parent = makeWave({ id: 30, origin: { x: 200, y: 180 }, radius: 85, maxRadius: 300, phase: 1 });
+    const state = createInterferenceState();
+
+    const evNormal = processWaveInterference(
+      [parent],
+      [seg],
+      [],
+      [],
+      [],
+      [],
+      [],
+      computeRelicModifiers([]),
+      state,
+    );
+    expect(evNormal.reflectedWaves.length).toBe(1);
+    expect(evNormal.reflectedWaves[0].phase).toBe(1);
+    expect(evNormal.reflectedWaves[0].origin.y).toBeCloseTo(20, 1);
+
+    const parent2 = makeWave({ id: 31, origin: { x: 200, y: 180 }, radius: 85, maxRadius: 300, phase: 1 });
+    const evMirror = processWaveInterference(
+      [parent2],
+      [seg],
+      [],
+      [],
+      [],
+      [],
+      [],
+      computeRelicModifiers(['phase_mirror']),
+      createInterferenceState(),
+    );
+    expect(evMirror.reflectedWaves.length).toBe(1);
+    expect(evMirror.reflectedWaves[0].phase).toBe(-1);
+  });
+});
+
+describe('campaign level integrity', () => {
+  it('has 12 valid, solvable handcrafted levels', () => {
+    expect(CAMPAIGN_LEVELS.length).toBe(12);
+    for (const lvl of CAMPAIGN_LEVELS) {
+      expect(lvl.walls.length).toBeGreaterThanOrEqual(4);
+      expect(lvl.exit.x).toBeGreaterThan(24);
+      expect(lvl.exit.x).toBeLessThan(lvl.width - 24);
+      expect(lvl.exit.y).toBeGreaterThan(24);
+      expect(lvl.exit.y).toBeLessThan(lvl.height - 24);
+
+      // Spawn is not stuck inside any active wall
+      const activeWalls = lvl.walls.map((w) => ({ ...w, illumination: 0 })) as WallSegment[];
+      for (const w of activeWalls) {
+        if (!isWallActive(w)) continue;
+        expect(segmentDistanceToPoint(lvl.spawn, w)).toBeGreaterThan(10);
+      }
+
+      // Every switch links to at least one gate and is reachable before that gate opens
+      for (const sw of lvl.switches) {
+        const linkedGates = lvl.walls.filter((w) => w.kind === 'gate' && w.gateId === sw.gateId);
+        expect(linkedGates.length).toBeGreaterThan(0);
+        expect(isReachableIgnoringBreakables(lvl, lvl.spawn, sw.pos, sw.gateId, true)).toBe(true);
+      }
+
+      // Exit is reachable once crystals/gates are resolved
+      expect(isReachableIgnoringBreakables(lvl, lvl.spawn, lvl.exit)).toBe(true);
+    }
+  });
+});
+
+describe('endless roguelike generator', () => {
+  it('generates 30 solvable seeded floors with safe spawns', () => {
+    for (let floor = 1; floor <= 30; floor++) {
+      const lvl = generateEndlessFloor(floor, 1000 + floor * 73);
+      expect(lvl.walls.length).toBeGreaterThan(4);
+      expect(isReachableIgnoringBreakables(lvl, lvl.spawn, lvl.exit)).toBe(true);
+
+      for (const sw of lvl.switches) {
+        expect(lvl.walls.some((w) => w.kind === 'gate' && w.gateId === sw.gateId)).toBe(true);
+        expect(isReachableIgnoringBreakables(lvl, lvl.spawn, sw.pos, sw.gateId, true)).toBe(true);
+      }
+
+      for (const e of lvl.enemies) {
+        const d = Math.hypot(e.pos.x - lvl.spawn.x, e.pos.y - lvl.spawn.y);
+        expect(d).toBeGreaterThanOrEqual(180);
+      }
+    }
+  });
+});
