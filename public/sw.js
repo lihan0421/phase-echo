@@ -1,4 +1,4 @@
-const CACHE_NAME = 'phase-echo-v4';
+const CACHE_NAME = 'phase-echo-v5';
 const CORE_ASSETS = [
   './',
   './index.html',

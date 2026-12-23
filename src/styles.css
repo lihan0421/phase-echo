@@ -602,8 +602,8 @@ body {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(14px + var(--safe-b));
-  max-width: min(560px, calc(100% - 32px));
+  bottom: calc(46px + var(--safe-b));
+  max-width: min(620px, calc(100% - 32px));
   background: rgba(6, 12, 26, 0.76);
   border: 1px solid rgba(56, 189, 248, 0.24);
   border-radius: 999px;

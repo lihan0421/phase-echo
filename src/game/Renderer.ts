@@ -1,5 +1,6 @@
 import type { GameEngine } from './GameEngine';
 import { clamp, dist } from './geometry';
+import { SpineManager } from './SpineManager';
 import {
   BIOME_PALETTES,
   buildLevelFloorCache,
@@ -21,6 +22,8 @@ export class Renderer {
 
   private cachedFloorId: string | null = null;
   private floorCanvas: HTMLCanvasElement | null = null;
+  private spine = new SpineManager();
+  private lastRenderDt = 0;
 
   private weatherMotes: Array<{
     x: number;
@@ -50,6 +53,7 @@ export class Renderer {
       });
     }
     this.resize();
+    this.spine.startLoading();
   }
 
   public resize(): void {
@@ -68,6 +72,7 @@ export class Renderer {
     if (this.cachedFloorId !== level.id || !this.floorCanvas) {
       this.cachedFloorId = level.id;
       this.floorCanvas = buildLevelFloorCache(level);
+      this.spine.resetLevelActors();
     }
   }
 
@@ -121,9 +126,16 @@ export class Renderer {
     };
   }
 
-  public render(): void {
+  public render(dt = 0): void {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const timeScale =
+      this.engine.screen === 'playing'
+        ? this.engine.isAimingBeacon
+          ? this.engine.modifiers.slowMoScale
+          : 1
+        : 0;
+    this.lastRenderDt = Math.min(dt, 0.05) * timeScale;
 
     const isMenu =
       this.engine.screen === 'menu' ||
@@ -250,36 +262,179 @@ export class Renderer {
 
   private drawCharactersDepthSorted(ctx: CanvasRenderingContext2D): void {
     const drawList: Array<{ y: number; draw: () => void }> = [];
+    const dt = this.lastRenderDt;
+    const t = this.engine.ambientTime;
 
     for (let i = 0; i < this.engine.enemies.length; i++) {
       const e = this.engine.enemies[i];
       const dPlayer = dist(e.pos, this.engine.playerPos);
-      // Enemies are faintly visible in twilight near Talulah's firelight & bright when swept by waves
       const nearLight = dPlayer < 195 ? clamp(1 - dPlayer / 195, 0, 0.85) : 0;
-      const vis = clamp(Math.max(0.28, e.illumination + e.hitFlash, nearLight), 0.22, 1);
+      const vis = clamp(Math.max(0.32, e.illumination + e.hitFlash, nearLight), 0.25, 1);
       drawList.push({
         y: e.pos.y,
-        draw: () => drawEnemySprite(ctx, e, this.engine.ambientTime, vis),
+        draw: () => {
+          // Ground shadow + role telegraph rings beneath Spine SD sprite
+          ctx.save();
+          ctx.translate(e.pos.x, e.pos.y);
+          ctx.globalAlpha = vis;
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+          ctx.beginPath();
+          ctx.ellipse(0, 4, e.radius + 4, 8, 0, 0, Math.PI * 2);
+          ctx.fill();
+          if (e.kind === 'resonator') {
+            const chargePct = clamp(1 - e.pulseTimer / e.pulseInterval, 0, 1);
+            ctx.save();
+            ctx.rotate(t * 0.9);
+            ctx.strokeStyle = e.stunTimer > 0 ? '#fde047' : `rgba(245, 158, 11, ${0.34 + chargePct * 0.6})`;
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([7, 5]);
+            ctx.beginPath();
+            ctx.arc(0, 2, 26 + chargePct * 10, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          } else if (e.kind === 'lurker') {
+            const mist = ctx.createRadialGradient(0, 2, 4, 0, 2, e.awake ? 48 : 32);
+            mist.addColorStop(0, e.awake ? 'rgba(225, 29, 72, 0.36)' : 'rgba(15, 10, 20, 0.58)');
+            mist.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = mist;
+            ctx.beginPath();
+            ctx.arc(0, 2, e.awake ? 48 : 32, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+
+          const drewSpine = this.spine.updateAndDrawEnemy(ctx, e, dt, vis);
+          if (!drewSpine) {
+            drawEnemySprite(ctx, e, t, vis);
+            return;
+          }
+
+          // Tactical status icon floating cleanly above Spine enemy head
+          if (e.stunTimer > 0 || e.deafTimer > 0 || e.state === 'chase' || e.state === 'alert') {
+            ctx.save();
+            ctx.font = '800 16px ui-monospace, SFMono-Regular, monospace';
+            ctx.textAlign = 'center';
+            const badgeY = e.pos.y - 84;
+            if (e.stunTimer > 0) {
+              ctx.fillStyle = '#fde047';
+              ctx.fillText('⚡', e.pos.x, badgeY);
+            } else if (e.deafTimer > 0) {
+              ctx.fillStyle = '#c4b5fd';
+              ctx.fillText('∅', e.pos.x, badgeY);
+            } else if (e.state === 'chase') {
+              ctx.fillStyle = '#ef4444';
+              ctx.fillText('!', e.pos.x, badgeY);
+            } else if (e.state === 'alert') {
+              ctx.fillStyle = '#f59e0b';
+              ctx.fillText('?', e.pos.x, badgeY);
+            }
+            ctx.restore();
+          }
+        },
       });
     }
 
     const moveSpeed = Math.hypot(this.engine.playerVel.x, this.engine.playerVel.y);
+    const isMoving = moveSpeed > 18;
+    const dirX = Math.cos(this.engine.playerFacing) >= -0.15 ? 1 : -1;
     drawList.push({
       y: this.engine.playerPos.y,
-      draw: () =>
-        drawTalulahSprite(
+      draw: () => {
+        // Warm flickering firelight halo + shield/cloak floor rings
+        ctx.save();
+        ctx.translate(this.engine.playerPos.x, this.engine.playerPos.y);
+        const flicker = 0.88 + 0.12 * Math.sin(t * 17.3);
+        const fireColor = this.engine.playerInNullZone
+          ? 'rgba(167, 139, 250, 0.28)'
+          : this.engine.castAnimPhase === -1 && this.engine.castAnimTimer > 0
+            ? 'rgba(225, 29, 72, 0.36)'
+            : 'rgba(245, 158, 11, 0.30)';
+        const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, 148 * flicker);
+        halo.addColorStop(0, fireColor);
+        halo.addColorStop(0.45, this.engine.playerInNullZone ? 'rgba(109,40,217,0.08)' : 'rgba(245,158,11,0.08)');
+        halo.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, 0, 148 * flicker, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Ground contact shadow
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.50)';
+        ctx.beginPath();
+        ctx.ellipse(0, 4, 16, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (this.engine.echoCloakTimer > 0) {
+          ctx.strokeStyle = 'rgba(251, 113, 133, 0.82)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(0, -14, 28, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (this.engine.shieldReady) {
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.8)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) {
+            const a = (Math.PI * 2 * i) / 6 + t * 0.9;
+            const px = Math.cos(a) * 30;
+            const py = Math.sin(a) * 30 - 16;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        const drewSpine = this.spine.updateAndDrawTalulah(
           ctx,
           this.engine.playerPos,
-          this.engine.playerFacing,
-          this.engine.ambientTime,
-          moveSpeed,
+          dirX,
+          dt,
+          isMoving,
           this.engine.dashTimer > 0,
           this.engine.castAnimTimer,
           this.engine.castAnimPhase,
-          this.engine.playerInNullZone,
-          this.engine.shieldReady,
-          this.engine.echoCloakTimer > 0,
-        ),
+          this.engine.dashTimer > 0 ? 0.88 : 1,
+        );
+        if (!drewSpine) {
+          drawTalulahSprite(
+            ctx,
+            this.engine.playerPos,
+            this.engine.playerFacing,
+            t,
+            moveSpeed,
+            this.engine.dashTimer > 0,
+            this.engine.castAnimTimer,
+            this.engine.castAnimPhase,
+            this.engine.playerInNullZone,
+            this.engine.shieldReady,
+            this.engine.echoCloakTimer > 0,
+          );
+          return;
+        }
+
+        // Fiery sword slash arc VFX overlaid during active cast
+        if (this.engine.castAnimTimer > 0) {
+          const sa = this.engine.castAnimTimer / 0.28;
+          const arcColor = this.engine.castAnimPhase === -1 ? '#f43f5e' : '#fde047';
+          ctx.save();
+          ctx.translate(this.engine.playerPos.x, this.engine.playerPos.y - 24);
+          ctx.scale(dirX, 1);
+          ctx.strokeStyle = arcColor;
+          ctx.globalAlpha = sa * 0.9;
+          ctx.shadowColor = arcColor;
+          ctx.shadowBlur = 16;
+          ctx.lineWidth = 5 * sa + 1.5;
+          ctx.beginPath();
+          ctx.arc(4, 0, 32, -1.25, 1.3);
+          ctx.stroke();
+          ctx.restore();
+        }
+      },
     });
 
     drawList.sort((a, b) => a.y - b.y);

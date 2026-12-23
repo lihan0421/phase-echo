@@ -30,7 +30,7 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
     biome: 'tundra',
     name: '雪原余烬',
     subtitle: 'URSUS TUNDRA',
-    hint: 'WASD 移动 · Space 挥出炽炎(+)探路 · C / 闪避 施展焰步，绕开乌萨斯巡逻兵抵达撤离点',
+    hint: 'Space 挥出炽炎(+)探路 · C 施展焰步，绕开乌萨斯盾卫抵达撤离点',
     width: 960,
     height: 600,
     spawn: { x: 110, y: 300 },

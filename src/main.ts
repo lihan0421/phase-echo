@@ -979,7 +979,7 @@ function loop(now: number): void {
   const dt = (now - lastFrame) / 1000;
   lastFrame = now;
   engine.update(dt);
-  renderer.render();
+  renderer.render(dt);
   requestAnimationFrame(loop);
 }
 

@@ -391,4 +391,21 @@ describe('anime art, BGM OST, story, and voice assets', () => {
       expect(fs.statSync(vPath).size).toBeGreaterThan(2_000);
     }
   });
+
+  it('has official Spine 3.8 runtime and all 4 Arknights Spine SD models on disk', () => {
+    expect(fs.existsSync(path.join(pubDir, 'vendor/spine-canvas.js'))).toBe(true);
+    const models = [
+      'assets/spine/talulah/enemy_1503_talula',
+      'assets/spine/stalker/enemy_10124_uashld',
+      'assets/spine/resonator/enemy_1110_uamord',
+      'assets/spine/lurker/enemy_1115_embald',
+    ];
+    for (const m of models) {
+      for (const ext of ['.skel', '.atlas', '.png']) {
+        const p = path.join(pubDir, m + ext);
+        expect(fs.existsSync(p), `Missing Spine file: ${m}${ext}`).toBe(true);
+        expect(fs.statSync(p).size).toBeGreaterThan(1_000);
+      }
+    }
+  });
 });
